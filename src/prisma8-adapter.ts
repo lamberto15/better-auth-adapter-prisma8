@@ -11,6 +11,7 @@ import type {
 } from "@better-auth/core/db/adapter";
 import { createAdapterFactory } from "@better-auth/core/db/adapter";
 import { BetterAuthError } from "@better-auth/core/error";
+import type { GenerateContractOptions } from "./schema-generator";
 // The standalone predicate combinators. Prisma's ORM client reference puts
 // these on `@prisma/orm-postgres/orm-client` (the field-level operators like
 // `u.email.eq(...)` come off the field accessor instead). v0.1.0 imported them
@@ -202,6 +203,15 @@ export interface Prisma8AdapterConfig {
 	 * @default "public"
 	 */
 	schema?: string | undefined;
+
+	/**
+	 * Have the Prisma ORM mint ids with this generator instead of Better Auth:
+	 * the generated contract declares `@onCreate(ulid())` (etc.) on every id,
+	 * and Better Auth stops generating them. Leave
+	 * `advanced.database.generateId` unset: `"serial"` and `"uuid"` take
+	 * precedence in the generated contract.
+	 */
+	idGenerator?: GenerateContractOptions["idGenerator"];
 
 	/**
 	 * Enable debug logs for the adapter.
@@ -1237,6 +1247,9 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 						useUUID:
 							config.provider === "postgresql" &&
 							authOptions.advanced?.database?.generateId === "uuid",
+						idGenerator: config.idGenerator,
+						// The schema `db.orm.<schema>` addresses is where the models go.
+						namespace: config.schema,
 						file: discovered.path,
 						// PSL or the TypeScript builder — whichever the project
 						// actually authors in. The config's contract extension is
@@ -1290,6 +1303,10 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 		// "serial"` is supported on either. Reporting `false` for SQLite made
 		// the factory reject that option and quietly fall back to string ids.
 		supportsNumericIds: true,
+		// The contract's `@onCreate(<generator>())` mints the id, so Better Auth
+		// leaves it out of the insert (ids it forces, like the verification
+		// digest, still pass through).
+		disableIdGeneration: config.idGenerator !== undefined,
 		transaction:
 			(config.transaction ?? false)
 				? (cb) =>

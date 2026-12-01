@@ -82,6 +82,7 @@
 		"@vitest/coverage-v8": "^5.1.2",
 		"better-auth": "1.7.29",
 		"pg": "^8.23.0",
+		"prisma": "8.0.0-rc.36",
 		"temporal-polyfill": "^1.0.9",
 		"tsdown": "^0.23.7",
 		"typescript": "^6.0.0",
