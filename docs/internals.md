@@ -55,10 +55,11 @@ Better Auth and plugins use for multi-step writes.
 - **`true`:** the callback runs inside a real `db.transaction(...)`, and an
   error rolls back every write made through it.
 
-Separately, the single-row operations that must read and write together
-(`consumeOne`, `incrementOne`, `update`, `delete`) always open their own
-transaction when called on their own, whatever the setting. Inside an
-existing transaction they reuse it.
+Separately, `consumeOne` and `incrementOne`, which must read and write
+together, always open their own transaction when called on their own,
+whatever the setting. Inside an existing transaction they reuse it. `update`
+and `delete` don't need one: each is a single statement that changes at most
+one row.
 
 Better Auth's transaction callback type doesn't expose `.transaction(...)`,
 so plugins can't open nested transactions.
@@ -72,9 +73,9 @@ With `joins: true`, when `db.contract` declares a relation on the same
 columns as Better Auth's join (and with a matching to-one / to-many shape),
 the adapter loads it with `.include(...)`, which Prisma runs in the **same**
 SQL statement as the base read, with a to-many `limit` applied per row in
-SQL. Generated contracts declare both sides of every reference, but their
-back-relation is always a list, so a one-to-one join from the parent to a
-unique foreign key uses the fallback below.
+SQL. Generated contracts declare both sides of every reference, including a
+one-to-one back-relation for a unique foreign key, so every Better Auth join
+on a generated contract takes this path.
 
 Any other join (e.g. a hand-written contract without relations) falls back
 to **one** extra query per joined model for all rows at once
@@ -82,6 +83,16 @@ to **one** extra query per joined model for all rows at once
 trimmed in memory. An N-row `findMany` still goes from `1 + N` queries to
 `1 + (number of joined models)`. The conformance suite's `joins` tests run
 through both paths, and unit tests check each one.
+
+## MongoDB
+
+MongoDB runs through its own code path (`src/mongo-adapter.ts`), because
+Prisma 8's MongoDB client differs from the SQL ones: collections sit directly
+on `db.orm.<collection>`, filters are MongoDB operators, and there's no
+`db.transaction(...)`. `consumeOne` and `incrementOne` use the atomic
+`findOneAndDelete` / `findOneAndUpdate` instead, and joins run as one `$in`
+query per joined model. See [Databases](databases.md#mongodb) for what that
+means for users.
 
 ## Dates and `Temporal`
 
@@ -113,13 +124,20 @@ If you write your own contract with a different default
 (`gen_random_uuid()`, for example), that default is used instead.
 `supportsUUIDs` only tells Better Auth not to generate the id itself.
 
-On SQLite, MySQL and MariaDB, Better Auth keeps generating ids in application code.
+On SQLite, MySQL, MariaDB and MongoDB, Better Auth keeps generating ids in
+application code.
 
-## Case-insensitive matching
+## String matching
 
-Case-insensitive filters use `ilike`, which the PostgreSQL adapter provides.
-On any other provider they fall back to `like`. LIKE wildcards in user input
-are escaped, including in each value of a case-insensitive `in` / `not_in`.
+`%` and `_` in user input are always matched literally, including in each
+value of a case-insensitive `in` / `not_in`.
+
+| Database | Case-insensitive | Case-sensitive |
+| --- | --- | --- |
+| PostgreSQL | `ILIKE` | `LIKE` / `=` |
+| SQLite | `LIKE … ESCAPE '\'` (ASCII letters only) | `GLOB` |
+| MySQL / MariaDB | `LOWER(x) LIKE LOWER(pattern)` | compared `AS BINARY`, so the column's collation can't make it case-insensitive |
+| MongoDB | regular expression with the `i` flag | regular expression |
 
 ## Row-level security
 
