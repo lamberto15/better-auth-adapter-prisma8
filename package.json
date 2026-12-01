@@ -59,12 +59,13 @@
 		"release": "pnpm run build && changeset publish"
 	},
 	"dependencies": {
+		"@babel/parser": "^7.29.15",
 		"@js-temporal/polyfill": "^0.5.1"
 	},
 	"peerDependencies": {
 		"@better-auth/core": "^1.7.2",
 		"@prisma/orm-postgres": "^8.0.0-rc.21",
-		"typescript": "^6.0.0"
+		"typescript": "^6.0.0 || ^7.0.0"
 	},
 	"peerDependenciesMeta": {
 		"typescript": {
@@ -72,6 +73,7 @@
 		}
 	},
 	"devDependencies": {
+		"@babel/types": "^7.29.15",
 		"@better-auth/core": "^1.7.29",
 		"@better-auth/test-utils": "1.7.29",
 		"@changesets/changelog-github": "^2.0.0",
@@ -84,7 +86,7 @@
 		"pg": "^8.23.0",
 		"temporal-polyfill": "^1.0.9",
 		"tsdown": "^0.23.7",
-		"typescript": "^6.0.0",
+		"typescript": "^7.0.2",
 		"vite": "^8.4.0",
 		"vitest": "^5.1.2"
 	},

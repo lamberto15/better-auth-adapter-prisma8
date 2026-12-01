@@ -1,3 +1,4 @@
+import type * as t from "@babel/types";
 import type { GenerateContractOptions } from "./schema-generator";
 import {
 	type EmittedRelation,
@@ -25,11 +26,12 @@ import {
  * something this merger can reason about with certainty, it bails out with a
  * specific `unsupportedReason` rather than guessing.
  *
- * `typescript` is imported dynamically (only inside `mergeTypeScriptContract`)
- * so a PSL-only consumer never needs it resolvable — see `package.json`'s
- * `peerDependenciesMeta.typescript.optional`. Type-only references below use
- * inline `import("typescript").X` so the emitted `.d.ts` never gains a static
- * dependency on the `typescript` package either.
+ * The file is parsed with `@babel/parser` (pure JS, `typescript` plugin), not
+ * the user's own `typescript`: TypeScript 7 (the native port) no longer ships
+ * the JS compiler API (`createSourceFile` & co.), so this works the same on TS
+ * 6, TS 7, or none. It is imported dynamically so PSL-only consumers never load
+ * it, and the `@babel/types` imports are type-only, so the emitted `.d.ts`
+ * gains no dependency. All positions are Babel's `start`/`end` UTF-16 offsets.
  */
 
 export interface TypeScriptMergeAttempt {
@@ -43,20 +45,33 @@ export interface TypeScriptMergeAttempt {
 	unsupportedReason?: string;
 }
 
-type TS = typeof import("typescript");
-type Node = import("typescript").Node;
-type SourceFile = import("typescript").SourceFile;
-type Block = import("typescript").Block;
-type CallExpression = import("typescript").CallExpression;
-type ObjectLiteralExpression = import("typescript").ObjectLiteralExpression;
-type ObjectLiteralElementLike = import("typescript").ObjectLiteralElementLike;
-type VariableStatement = import("typescript").VariableStatement;
-
 interface ModelMapEntry {
 	/** The full property node (`Name,` / `Name: Name,` / `Name: Name.relations({...})`). */
-	property: ObjectLiteralElementLike;
+	property: t.ObjectProperty;
 	kind: "bare" | "relations" | "opaque";
-	relationsLiteral?: ObjectLiteralExpression | undefined;
+	relationsLiteral?: t.ObjectExpression | undefined;
+}
+
+// Babel types `start`/`end` as nullable, but the parser always sets them.
+const start = (node: t.Node): number => node.start!;
+const end = (node: t.Node): number => node.end!;
+
+/** `obj.name` (non-computed, identifier property) → `name`; anything else → undefined. */
+function memberName(node: t.Node): string | undefined {
+	return node.type === "MemberExpression" && !node.computed && node.property.type === "Identifier"
+		? node.property.name
+		: undefined;
+}
+
+/** Calls `visit` on every AST node below `node` (Babel has no built-in walker without @babel/traverse). */
+function walk(node: unknown, visit: (node: t.Node) => void): void {
+	if (Array.isArray(node)) {
+		for (const child of node) walk(child, visit);
+		return;
+	}
+	if (node === null || typeof node !== "object" || typeof (node as t.Node).type !== "string") return;
+	visit(node as t.Node);
+	for (const value of Object.values(node)) walk(value, visit);
 }
 
 /** A pure text splice: either an insertion (start === end) or a replacement. */
@@ -97,20 +112,20 @@ function withPrefix(block: string, prefix: string): string {
  */
 function planObjectLiteralAppend(
 	sourceText: string,
-	literal: ObjectLiteralExpression,
+	literal: t.ObjectExpression,
 	newProps: string[],
 ): Edit[] {
 	const edits: Edit[] = [];
-	const closeBracePos = literal.getEnd() - 1;
+	const closeBracePos = end(literal) - 1;
 	const props = literal.properties;
 
 	if (props.length > 0) {
 		const last = props[props.length - 1]!;
-		const gap = sourceText.slice(last.getEnd(), closeBracePos);
+		const gap = sourceText.slice(end(last), closeBracePos);
 		if (!/^\s*,/.test(gap)) {
 			// Existing last entry has no trailing comma — add one so the new
 			// entries splice in as valid syntax rather than a missing separator.
-			edits.push({ start: last.getEnd(), end: last.getEnd(), text: "," });
+			edits.push({ start: end(last), end: end(last), text: "," });
 		}
 	}
 
@@ -124,12 +139,12 @@ function planObjectLiteralAppend(
 	// produce syntactically valid but unreadable, effectively-corrupted-looking
 	// output — normalize to multi-line instead, the way a human editing this
 	// by hand would.
-	const literalStartLine = sourceText.lastIndexOf("\n", literal.getStart(undefined, false));
+	const literalStartLine = sourceText.lastIndexOf("\n", start(literal));
 	const closeBraceLine = sourceText.lastIndexOf("\n", closeBracePos - 1);
 	const isSingleLine = literalStartLine === closeBraceLine;
 
 	if (isSingleLine) {
-		const baseIndent = detectIndent(sourceText, literal.getStart(undefined, false));
+		const baseIndent = detectIndent(sourceText, start(literal));
 		const childPrefix = `${baseIndent}  `;
 		const insertText =
 			"\n" +
@@ -146,8 +161,8 @@ function planObjectLiteralAppend(
 	// than being swallowed into the first inserted line's prefix.
 	const prefix =
 		props.length > 0
-			? detectIndent(sourceText, props[props.length - 1]!.getStart(undefined, false))
-			: `${detectIndent(sourceText, literal.getStart(undefined, false))}  `;
+			? detectIndent(sourceText, start(props[props.length - 1]!))
+			: `${detectIndent(sourceText, start(literal))}  `;
 	const lineStart = closeBraceLine + 1;
 	const insertText = newProps.map((prop) => `${withPrefix(prop, prefix)},\n`).join("");
 	edits.push({ start: lineStart, end: lineStart, text: insertText });
@@ -171,29 +186,26 @@ function applyEdits(sourceText: string, edits: Edit[]): string {
  * `model(...)` call.
  */
 function findModelConst(
-	ts: TS,
-	block: Block,
+	block: t.BlockStatement,
 	name: string,
-): VariableStatement | undefined {
-	for (const statement of block.statements) {
-		if (!ts.isVariableStatement(statement)) continue;
-		if (statement.declarationList.declarations.length !== 1) continue;
-		const decl = statement.declarationList.declarations[0]!;
-		if (!ts.isIdentifier(decl.name) || decl.name.text !== name) continue;
-		if (!decl.initializer) continue;
+): t.VariableDeclaration | undefined {
+	for (const statement of block.body) {
+		if (statement.type !== "VariableDeclaration") continue;
+		if (statement.declarations.length !== 1) continue;
+		const decl = statement.declarations[0]!;
+		if (decl.id.type !== "Identifier" || decl.id.name !== name) continue;
+		if (!decl.init) continue;
 
-		let expr: import("typescript").Expression = decl.initializer;
+		let expr: t.Expression = decl.init;
 		// Unwrap `.sql(...)` / `.attributes(...)` — the only stages that can
 		// chain onto a bare model token in the new single-const shape.
 		for (;;) {
-			if (!ts.isCallExpression(expr) || !ts.isPropertyAccessExpression(expr.expression)) {
-				break;
-			}
-			const methodName = expr.expression.name.text;
+			if (expr.type !== "CallExpression" || expr.callee.type !== "MemberExpression") break;
+			const methodName = memberName(expr.callee);
 			if (methodName !== "sql" && methodName !== "attributes") break;
-			expr = expr.expression.expression;
+			expr = expr.callee.object;
 		}
-		if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression) && expr.expression.text === "model") {
+		if (expr.type === "CallExpression" && expr.callee.type === "Identifier" && expr.callee.name === "model") {
 			return statement;
 		}
 	}
@@ -201,21 +213,17 @@ function findModelConst(
 }
 
 /** Recognizes `Name: Name.relations({...})`, given the property key `name`. */
-function matchRelationsCall(
-	ts: TS,
-	init: import("typescript").Expression,
-	name: string,
-): ObjectLiteralExpression | undefined {
+function matchRelationsCall(init: t.Node, name: string): t.ObjectExpression | undefined {
 	if (
-		ts.isCallExpression(init) &&
-		ts.isPropertyAccessExpression(init.expression) &&
-		ts.isIdentifier(init.expression.expression) &&
-		init.expression.expression.text === name &&
-		init.expression.name.text === "relations" &&
+		init.type === "CallExpression" &&
+		init.callee.type === "MemberExpression" &&
+		init.callee.object.type === "Identifier" &&
+		init.callee.object.name === name &&
+		memberName(init.callee) === "relations" &&
 		init.arguments.length === 1 &&
-		ts.isObjectLiteralExpression(init.arguments[0]!)
+		init.arguments[0]!.type === "ObjectExpression"
 	) {
-		return init.arguments[0] as ObjectLiteralExpression;
+		return init.arguments[0];
 	}
 	return undefined;
 }
@@ -225,30 +233,34 @@ export async function mergeTypeScriptContract(opts: {
 	/** Everything generateContractTypeScript needs to render new models/relations. */
 	generatorOptions: GenerateContractOptions;
 }): Promise<TypeScriptMergeAttempt> {
-	const ts = (await import("typescript")) as unknown as TS;
+	const { parse } = await import("@babel/parser");
 	const { existingSource, generatorOptions } = opts;
 
-	const sourceFile: SourceFile = ts.createSourceFile(
-		generatorOptions.file ?? "contract.ts",
-		existingSource,
-		ts.ScriptTarget.Latest,
-		true,
-		ts.ScriptKind.TS,
-	);
+	let file: t.File;
+	try {
+		file = parse(existingSource, {
+			sourceType: "module",
+			plugins: ["typescript"],
+			// Keep `( ... )` as its own node, so `return ({...})` is refused like
+			// any other non-literal rather than silently unwrapped.
+			createParenthesizedExpressions: true,
+			attachComment: false,
+		});
+	} catch (error) {
+		return fail(`the existing contract could not be parsed: ${(error as Error).message}`);
+	}
 
 	// 1. Exactly one `defineContract(...)` call.
-	const calls: CallExpression[] = [];
-	const visit = (node: Node): void => {
+	const calls: t.CallExpression[] = [];
+	walk(file.program, (node) => {
 		if (
-			ts.isCallExpression(node) &&
-			ts.isIdentifier(node.expression) &&
-			node.expression.text === "defineContract"
+			node.type === "CallExpression" &&
+			node.callee.type === "Identifier" &&
+			node.callee.name === "defineContract"
 		) {
 			calls.push(node);
 		}
-		ts.forEachChild(node, visit);
-	};
-	visit(sourceFile);
+	});
 
 	if (calls.length === 0) {
 		return fail("no defineContract(...) call was found in the existing contract");
@@ -267,12 +279,12 @@ export async function mergeTypeScriptContract(opts: {
 		);
 	}
 	const factory = call.arguments[1]!;
-	if (!ts.isArrowFunction(factory)) {
+	if (factory.type !== "ArrowFunctionExpression") {
 		return fail(
 			"defineContract(...)'s second argument is not an arrow function",
 		);
 	}
-	if (!ts.isBlock(factory.body)) {
+	if (factory.body.type !== "BlockStatement") {
 		return fail(
 			"defineContract(...)'s factory function does not have a block body ({ ... }) — implicit-return arrow functions are not supported",
 		);
@@ -280,59 +292,51 @@ export async function mergeTypeScriptContract(opts: {
 	const block = factory.body;
 
 	// 3. Last statement is `return { ..., models: {...} }`.
-	const statements = block.statements;
+	const statements = block.body;
 	if (statements.length === 0) {
 		return fail("defineContract(...)'s factory function body is empty");
 	}
 	const lastStatement = statements[statements.length - 1]!;
-	if (!ts.isReturnStatement(lastStatement) || !lastStatement.expression) {
+	if (lastStatement.type !== "ReturnStatement" || !lastStatement.argument) {
 		return fail(
 			"the last statement in defineContract(...)'s factory is not a `return` of an object literal",
 		);
 	}
-	const returnExpr = lastStatement.expression;
-	if (!ts.isObjectLiteralExpression(returnExpr)) {
+	const returnExpr = lastStatement.argument;
+	if (returnExpr.type !== "ObjectExpression") {
 		return fail("defineContract(...)'s factory does not return an object literal");
 	}
 	const modelsProp = returnExpr.properties.find(
-		(p): p is import("typescript").PropertyAssignment | import("typescript").ShorthandPropertyAssignment =>
-			(ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) &&
-			ts.isIdentifier(p.name) &&
-			p.name.text === "models",
+		(p): p is t.ObjectProperty =>
+			p.type === "ObjectProperty" && !p.computed && p.key.type === "Identifier" && p.key.name === "models",
 	);
 	if (!modelsProp) {
 		return fail("the returned object literal has no `models` property");
 	}
-	if (
-		ts.isShorthandPropertyAssignment(modelsProp) ||
-		!ts.isObjectLiteralExpression(modelsProp.initializer)
-	) {
+	if (modelsProp.shorthand || modelsProp.value.type !== "ObjectExpression") {
 		return fail(
 			"the `models` property is not an object literal (a spread, a variable reference and computed keys are not supported)",
 		);
 	}
-	const modelsObject = modelsProp.initializer;
+	const modelsObject = modelsProp.value;
 
 	// 4. Recognize every property in the `models` object literal.
 	const entries = new Map<string, ModelMapEntry>();
 	for (const prop of modelsObject.properties) {
-		if (ts.isShorthandPropertyAssignment(prop)) {
-			entries.set(prop.name.text, { property: prop, kind: "bare" });
-			continue;
-		}
-		if (ts.isPropertyAssignment(prop)) {
-			if (!ts.isIdentifier(prop.name)) {
+		if (prop.type === "ObjectProperty") {
+			if (prop.computed || prop.key.type !== "Identifier") {
+				const keyText = existingSource.slice(start(prop.key), end(prop.key));
 				return fail(
-					`the "models" map has a property with a non-identifier key (${prop.name.getText(sourceFile)}), which cannot be safely resolved to a model name`,
+					`the "models" map has a property with a non-identifier key (${prop.computed ? `[${keyText}]` : keyText}), which cannot be safely resolved to a model name`,
 				);
 			}
-			const propName = prop.name.text;
-			const init = prop.initializer;
-			if (ts.isIdentifier(init) && init.text === propName) {
+			const propName = prop.key.name;
+			const init = prop.value;
+			if (prop.shorthand || (init.type === "Identifier" && init.name === propName)) {
 				entries.set(propName, { property: prop, kind: "bare" });
 				continue;
 			}
-			const relationsLiteral = matchRelationsCall(ts, init, propName);
+			const relationsLiteral = matchRelationsCall(init, propName);
 			if (relationsLiteral) {
 				entries.set(propName, { property: prop, kind: "relations", relationsLiteral });
 				continue;
@@ -348,14 +352,14 @@ export async function mergeTypeScriptContract(opts: {
 		// we cannot safely tell which models it might already cover, so the
 		// whole merge is unsupported rather than risking a duplicate entry.
 		return fail(
-			`the "models" map contains an entry this merger cannot statically identify by name (${prop.getText(sourceFile)}), so it cannot safely determine which models already exist`,
+			`the "models" map contains an entry this merger cannot statically identify by name (${existingSource.slice(start(prop), end(prop))}), so it cannot safely determine which models already exist`,
 		);
 	}
 
 	// 5. Every entry must trace back to a real `const <Name> = model(...)`
 	// declaration at the top level of the factory body.
 	for (const name of entries.keys()) {
-		if (!findModelConst(ts, block, name)) {
+		if (!findModelConst(block, name)) {
 			return fail(
 				`could not find a top-level "const ${name} = model(...)" declaration backing the "${name}" entry in the models map (unusual binding, destructuring, or re-export are not supported)`,
 			);
@@ -410,25 +414,32 @@ export async function mergeTypeScriptContract(opts: {
 		neededHelpers.push("rel");
 	}
 	if (neededHelpers.length > 0) {
-		if (factory.parameters.length !== 1 || !ts.isObjectBindingPattern(factory.parameters[0]!.name)) {
+		const param = factory.params.length === 1 ? factory.params[0]! : undefined;
+		// `({ ... } = {})` — the default doesn't change which names are bound.
+		const pattern = param?.type === "AssignmentPattern" ? param.left : param;
+		if (pattern?.type !== "ObjectPattern") {
 			return fail(
 				`defineContract(...)'s factory parameter is not a destructured object pattern ({ field, model, ... }), so this merger cannot safely bring ${neededHelpers.join(", ")} into scope for the new code`,
 			);
 		}
-		const pattern = factory.parameters[0]!.name as import("typescript").ObjectBindingPattern;
 		const bound = new Set(
-			pattern.elements.map((el) => {
-				const boundName = el.propertyName ?? el.name;
-				return ts.isIdentifier(boundName) ? boundName.text : "";
-			}),
+			pattern.properties.map((el) =>
+				el.type === "ObjectProperty" && !el.computed && el.key.type === "Identifier" ? el.key.name : "",
+			),
 		);
 		const toAdd = neededHelpers.filter((name) => !bound.has(name));
 		if (toAdd.length > 0) {
-			if (pattern.elements.length > 0) {
-				const lastElementEnd = pattern.elements[pattern.elements.length - 1]!.getEnd();
-				edits.push({ start: lastElementEnd, end: lastElementEnd, text: `, ${toAdd.join(", ")}` });
+			const last = pattern.properties[pattern.properties.length - 1];
+			if (last?.type === "RestElement") {
+				return fail(
+					`defineContract(...)'s factory parameter ends in a rest element (${existingSource.slice(start(last), end(last))}), so ${toAdd.join(", ")} cannot be added after it`,
+				);
+			}
+			if (last) {
+				edits.push({ start: end(last), end: end(last), text: `, ${toAdd.join(", ")}` });
 			} else {
-				const closeBrace = pattern.getEnd() - 1;
+				// Babel's pattern `end` includes a `: Type` annotation; the brace is before it.
+				const closeBrace = existingSource.lastIndexOf("}", (pattern.typeAnnotation?.start ?? end(pattern)) - 1);
 				edits.push({ start: closeBrace, end: closeBrace, text: toAdd.join(", ") });
 			}
 		}
@@ -436,7 +447,7 @@ export async function mergeTypeScriptContract(opts: {
 
 	// --- New model declarations, inserted right before the `return` statement.
 	if (missingModels.length > 0) {
-		const returnStart = lastStatement.getStart(sourceFile, false);
+		const returnStart = start(lastStatement);
 		const lineStart = existingSource.lastIndexOf("\n", returnStart - 1) + 1;
 		const prefix = detectIndent(existingSource, returnStart);
 		const declarations = missingModels
@@ -457,13 +468,13 @@ export async function mergeTypeScriptContract(opts: {
 		// `Name: Name.relations({...})` — a small, position-bounded
 		// replacement of just this one property.
 		const prop = entry.property;
-		const propPrefix = detectIndent(existingSource, prop.getStart(sourceFile, false));
+		const propPrefix = detectIndent(existingSource, start(prop));
 		const innerPrefix = `${propPrefix}  `;
 		const body = relations.map((r) => withPrefix(renderRelationProperty(r, 0), innerPrefix)).join("\n");
 		const replacement = `${name}: ${name}.relations({\n${body}\n${propPrefix}})`;
 		edits.push({
-			start: prop.getStart(sourceFile, false),
-			end: prop.getEnd(),
+			start: start(prop),
+			end: end(prop),
 			text: replacement,
 		});
 	}

@@ -25,8 +25,10 @@ pnpm add better-auth-adapter-prisma8
 
 `@better-auth/core` and `@prisma/orm-postgres` (8.0.0-rc.21 or later) are peer
 dependencies, which a Prisma 8 PostgreSQL app already has, along with `pg`,
-which Prisma 8 requires. `typescript` is an optional peer
-dependency, needed only if your contract is written in TypeScript.
+which Prisma 8 requires. `typescript` (6 or 7) is an optional peer
+dependency, needed only if your contract is written in TypeScript. Merging
+into an existing `contract.ts` uses a bundled parser, not your `typescript`,
+so it works the same on TypeScript 6 and 7.
 
 ## Quick start
 

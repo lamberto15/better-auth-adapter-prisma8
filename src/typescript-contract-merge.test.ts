@@ -180,6 +180,70 @@ describe("mergeTypeScriptContract — structural recognition", () => {
 });
 
 /**
+ * The merger parses with `@babel/parser`, not the user's `typescript`, because
+ * TypeScript 7 no longer ships the JS compiler API. This repo's own dev
+ * `typescript` is 7.x, so every test in this file already runs without it.
+ */
+describe("mergeTypeScriptContract — independent of the installed TypeScript", () => {
+	const merge = (source: string, tables: BetterAuthDBSchema = tablesSubset("verification")) =>
+		mergeTypeScriptContract({ existingSource: source, generatorOptions: generatorOptions(tables) });
+
+	it("merges while the installed `typescript` has no JS compiler API (TypeScript 7)", async () => {
+		const ts = (await import("typescript")) as Record<string, unknown>;
+		expect(ts.createSourceFile).toBeUndefined();
+
+		const existing = generateContractTypeScript(generatorOptions(tablesSubset("user")));
+		const result = await merge(existing, tablesSubset("user", "verification"));
+		expect(result.unsupportedReason).toBeUndefined();
+		expect(result.code).toContain('model("Verification"');
+		expect(result.code).toMatch(/\n\s*Verification,\n/);
+	});
+
+	it("declines (paste fallback) a file that does not parse, instead of guessing", async () => {
+		const result = await merge(
+			"export const contract = defineContract({}, ({ field, model }) => {\n  return { models: { };\n",
+		);
+		expect(result.code).toBeUndefined();
+		expect(result.unsupportedReason).toContain("could not be parsed");
+	});
+
+	it("declines a parenthesized `return ({ ... })`", async () => {
+		const result = await merge(
+			"export const contract = defineContract({}, ({ field, model }) => {\n  return ({ models: {} });\n});\n",
+		);
+		expect(result.unsupportedReason).toContain("does not return an object literal");
+	});
+
+	it("declines a computed key in the models map and names it as written", async () => {
+		const result = await merge(
+			[
+				"export const contract = defineContract({}, ({ field, model }) => {",
+				'  const User = model("User", { fields: {} });',
+				"  return { models: { [User]: User } };",
+				"});",
+			].join("\n"),
+		);
+		expect(result.unsupportedReason).toContain("non-identifier key ([User])");
+	});
+
+	it("declines adding helpers after a rest element in the factory parameter", async () => {
+		const result = await merge(
+			"export const contract = defineContract({}, ({ field, ...helpers }) => {\n  return { models: {} };\n});\n",
+		);
+		expect(result.code).toBeUndefined();
+		expect(result.unsupportedReason).toContain("rest element (...helpers)");
+	});
+
+	it("inserts helpers inside an empty, type-annotated parameter pattern", async () => {
+		const result = await merge(
+			"export const contract = defineContract({}, ({}: Helpers) => {\n  return { models: {} };\n});\n",
+		);
+		expect(result.unsupportedReason).toBeUndefined();
+		expect(result.code).toContain("({type}: Helpers) =>");
+	});
+});
+
+/**
  * The only assertion that actually proves a merge is safe: write the merged
  * `code` to a temp file, run the real `tsc --noEmit` over it, then execute it
  * so `defineContract`'s real lowering + validation pipeline runs — the same
