@@ -68,18 +68,16 @@ jobs:
       # account for this to run non-interactively — trusted publishing is
       # npm's own recommended replacement for loosening that setting.
       #
-      # github-token is a fine-grained PAT (RELEASE_PAT: Contents +
-      # Pull requests, read/write, scoped to this repo only), not the
-      # default GITHUB_TOKEN. GitHub Actions has a deliberate anti-recursion
-      # rule: a PR opened with GITHUB_TOKEN cannot trigger other
-      # `pull_request`-triggered workflows — so the "Version Packages" PR
-      # this step opens would get zero CI/CodeQL checks, and the branch
-      # ruleset's required checks would never have anything to evaluate for
-      # it. A real user-authored token (PAT or GitHub App) doesn't carry
-      # that restriction. Confirmed against GitHub's own community docs on
-      # this exact scenario, not assumed.
+      # github-token is the built-in GITHUB_TOKEN unless a RELEASE_PAT secret
+      # exists. A PR opened with GITHUB_TOKEN triggers no other workflows, so
+      # the "Version Packages" PR shows no checks and an admin merges it via
+      # the ruleset bypass. That's safe: it only changes versions and the
+      # changelog, CI already ran on main for every change in it, and
+      # prepublishOnly runs typecheck, tests and build before publishing.
+      # A fine-grained PAT (Contents + Pull requests: read/write) would give
+      # that PR normal CI, but it expires and has to be renewed.
       - name: Create release PR or publish
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           publish-script: pnpm run release
-          github-token: ${{ secrets.RELEASE_PAT }}
+          github-token: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}

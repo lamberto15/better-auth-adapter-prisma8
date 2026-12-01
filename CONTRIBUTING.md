@@ -104,6 +104,11 @@ Packages" PR batches pending changesets, and merging *that* PR publishes to
 npm. You don't need publish access to contribute — the release workflow
 publishes via npm Trusted Publishing (OIDC), so no npm token exists anywhere.
 
+The "Version Packages" PR is opened with the built-in `GITHUB_TOKEN`, so CI
+doesn't run on it ("no checks reported"). A repository admin merges it
+through the ruleset bypass: it only bumps versions and the changelog, and
+`prepublishOnly` runs typecheck, tests and build before anything is published.
+
 ## Reporting a bug
 
 Please include a minimal reproduction — see the bug report template for what's
