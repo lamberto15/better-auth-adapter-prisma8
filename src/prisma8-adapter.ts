@@ -11,6 +11,7 @@ import type {
 } from "@better-auth/core/db/adapter";
 import { createAdapterFactory } from "@better-auth/core/db/adapter";
 import { BetterAuthError } from "@better-auth/core/error";
+import { prisma8MongoAdapter } from "./mongo-adapter";
 import type { GenerateContractOptions } from "./schema-generator";
 // The standalone predicate combinators. Prisma's ORM client reference puts
 // these on `@prisma/orm-postgres/orm-client` (the field-level operators like
@@ -213,18 +214,18 @@ export interface Prisma8AdapterConfig {
 	/**
 	 * Which Prisma Next target façade `db` was built from.
 	 *
-	 * Mongo is intentionally not accepted here yet: its ORM lane has no
-	 * `db.transaction(...)`, no `db.sql`, and a different (lowercase plural)
-	 * model-root addressing scheme, so `consumeOne` / `incrementOne` (which
-	 * both rely on a transactional read-then-guarded-write) cannot be
-	 * expressed the same way. Track this in the adapter's issue tracker
-	 * before widening the union.
-	 *
 	 * `mysql` and `mariadb` are separate façades (`@prisma/orm-mysql`,
 	 * `@prisma/orm-mariadb`) over the same MySQL target and codecs, and the
 	 * adapter treats them alike.
+	 *
+	 * `"mongodb"` (a client from `@prisma/orm-mongo/runtime`) runs on its own
+	 * lane in `./mongo-adapter`: collections are addressed as
+	 * `db.orm.<collection>`, there is no `db.transaction(...)` (so
+	 * `transaction: true` is refused), and `consumeOne` / `incrementOne` use
+	 * Mongo's atomic `findOneAndDelete` / `findOneAndUpdate` instead of a
+	 * transactional read-then-write.
 	 */
-	provider: "postgresql" | "sqlite" | "mysql" | "mariadb";
+	provider: "postgresql" | "sqlite" | "mysql" | "mariadb" | "mongodb";
 
 	/**
 	 * The database schema namespace models are addressed under —
@@ -481,7 +482,7 @@ function globPatternFor(
 }
 
 /** The boolean codec each target's `fns.raw` condition is typed with. */
-const BOOLEAN_CODEC: Record<Prisma8AdapterConfig["provider"], string> = {
+const BOOLEAN_CODEC: Record<Exclude<Prisma8AdapterConfig["provider"], "mongodb">, string> = {
 	postgresql: "pg/bool@1",
 	sqlite: "sqlite/boolean@1",
 	mysql: "mysql/boolean@1",
@@ -605,6 +606,9 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 			"[prisma8] `transaction: true` was requested but the provided Prisma Next client has no `db.transaction(...)`. Prisma 8 provides one on its SQL façades but not on MongoDB — use a SQL client, or set `transaction: false`.",
 		);
 	}
+
+	if (config.provider === "mongodb") return prisma8MongoAdapter(db, config);
+	const sqlProvider = config.provider;
 
 	// Bound by the returned `(options) => adapter` call. Held in a mutable
 	// closure because `createAdapterFactory` needs the config (including the
@@ -732,7 +736,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 							`[prisma8] String matching on ${config.provider} needs the ORM's 'fns.raw' in where callbacks, which this client does not pass.`,
 						);
 					}
-					return raw(strings, ...values).returns({ codecId: BOOLEAN_CODEC[config.provider] });
+					return raw(strings, ...values).returns({ codecId: BOOLEAN_CODEC[sqlProvider] });
 				};
 				const isMysqlFamily = config.provider === "mysql" || config.provider === "mariadb";
 

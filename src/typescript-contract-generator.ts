@@ -1,4 +1,5 @@
 import type { DBFieldAttribute, DBTableIndex } from "@better-auth/core/db";
+import { generateMongoContractTypeScript } from "./mongo-contract-typescript";
 import {
 	enumMembersFor,
 	type GenerateContractOptions,
@@ -816,6 +817,7 @@ function renderHelpers(models: ResolvedModel[]): string {
 export function generateContractTypeScript(
 	opts: GenerateContractOptions,
 ): string {
+	if (opts.provider === "mongodb") return generateMongoContractTypeScript(opts);
 	const models = resolveModels(opts);
 
 	if (opts.existingSchema === undefined) {
