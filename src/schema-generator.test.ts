@@ -913,6 +913,50 @@ describe("createPrisma8Schema", () => {
 		)).toBe(true);
 	});
 
+	const serialUserContract = (header: string) =>
+		[
+			header,
+			"",
+			"export const contract = defineContract({}, ({ field, model, type }) => {",
+			'  const User = model("User", {',
+			"    fields: { id: field.column(type.Int()).id().default(autoincrement()) },",
+			'  }).sql({ table: "user" });',
+			"",
+			"  return { models: { User } };",
+			"});",
+			"",
+		].join("\n");
+
+	it("does not import autoincrement twice when a multi-line import already has it", async () => {
+		const existing = serialUserContract(
+			'import {\n  autoincrement,\n  defineContract,\n} from "@prisma/orm-postgres/contract-builder";',
+		);
+		const result = await createPrisma8Schema({
+			tables: coreTables,
+			provider: "postgresql",
+			useNumberId: true,
+			file: "contract.ts",
+			existingSchema: existing,
+		});
+		expect(result.code.match(/\bimport\b[^;]*\bautoincrement\b/g)).toHaveLength(1);
+	});
+
+	it("checks for the autoincrement import in linear time (CodeQL js/polynomial-redos)", async () => {
+		// A valid file can still hold the pattern that made the old `[^}]*` scan quadratic.
+		const existing = serialUserContract(
+			`import { defineContract } from "@prisma/orm-postgres/contract-builder";\n// ${"import{{".repeat(50_000)}`,
+		);
+		const started = performance.now();
+		await createPrisma8Schema({
+			tables: coreTables,
+			provider: "postgresql",
+			useNumberId: true,
+			file: "contract.ts",
+			existingSchema: existing,
+		});
+		expect(performance.now() - started).toBeLessThan(2_000);
+	});
+
 	it("returns empty code when the contract is already up to date", async () => {
 		// The CLI treats empty `code` as "your schema is already up to date"
 		// and exits without touching the file.

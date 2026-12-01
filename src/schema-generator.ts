@@ -835,7 +835,8 @@ export async function createPrisma8Schema(
 			// edits no imports, so a new `.default(autoincrement())` gets its own.
 			const needsImport =
 				missing.includes("autoincrement()") &&
-				!/import\s*\{[^}]*\bautoincrement\b/.test(opts.existingSchema!);
+				// `[^{}]*`, not `[^}]*`: stopping at either brace keeps the scan linear (no ReDoS).
+				!/import\s*\{[^{}]*\bautoincrement\b/.test(opts.existingSchema!);
 			const code = needsImport
 				? `import { autoincrement } from ${JSON.stringify(builderModuleFor(opts.provider))};\n${attempt.code}`
 				: attempt.code;
