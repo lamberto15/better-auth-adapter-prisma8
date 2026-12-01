@@ -62,6 +62,16 @@ docker run -d --name ba-mariadb -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes -e MARI
 LIVE_MARIADB_URL="mariadb://root@127.0.0.1:33062/ba" pnpm test
 ```
 
+MongoDB has its own suite file. Raise the container's open-file limit: the
+suite creates and drops many collections, and at Docker's default of 1024,
+mongod crashes partway through with "Too many open files", which looks like a
+hang.
+
+```bash
+docker run -d --name ba-mongo --ulimit nofile=64000:64000 -p 27017:27017 mongo:8
+LIVE_MONGO_URL="mongodb://127.0.0.1:27017/ba" pnpm exec vitest run src/official-adapter-suite.mongo.integration.test.ts
+```
+
 The test fixture rebuilds both the database tables and the Prisma contract
 from `getAuthTables(options)` whenever a test changes the schema, so the ~30
 tests that add a plugin model, add a field, rename a column or switch id
