@@ -6,6 +6,7 @@ import {
 	renderModelDeclaration,
 	renderRelationProperty,
 	resolveModels,
+	usesGenerators,
 } from "./typescript-contract-generator";
 
 /*
@@ -399,28 +400,36 @@ export async function mergeTypeScriptContract(opts: {
 
 	const edits: Edit[] = [];
 
-	// --- Bring `rel` into scope when a relation is being introduced for the
-	// first time (e.g. the file's only model so far had nothing to relate to).
-	const introducesRelations =
-		missingModels.some((m) => m.relations.length > 0) || newRelationsForPresent.size > 0;
-	if (introducesRelations) {
+	// --- Bring the helpers the new code uses into the factory's scope: `type`
+	// for every new model's columns, `gen` for generated values, and `rel` when
+	// a relation is introduced for the first time.
+	const neededHelpers: string[] = [];
+	if (missingModels.length > 0) neededHelpers.push("type");
+	if (usesGenerators(missingModels)) neededHelpers.push("gen");
+	if (missingModels.some((m) => m.relations.length > 0) || newRelationsForPresent.size > 0) {
+		neededHelpers.push("rel");
+	}
+	if (neededHelpers.length > 0) {
 		if (factory.parameters.length !== 1 || !ts.isObjectBindingPattern(factory.parameters[0]!.name)) {
 			return fail(
-				"defineContract(...)'s factory parameter is not a destructured object pattern ({ field, model, ... }), so this merger cannot safely bring `rel` into scope for the new relation(s)",
+				`defineContract(...)'s factory parameter is not a destructured object pattern ({ field, model, ... }), so this merger cannot safely bring ${neededHelpers.join(", ")} into scope for the new code`,
 			);
 		}
 		const pattern = factory.parameters[0]!.name as import("typescript").ObjectBindingPattern;
-		const hasRel = pattern.elements.some((el) => {
-			const boundName = el.propertyName ?? el.name;
-			return ts.isIdentifier(boundName) && boundName.text === "rel";
-		});
-		if (!hasRel) {
+		const bound = new Set(
+			pattern.elements.map((el) => {
+				const boundName = el.propertyName ?? el.name;
+				return ts.isIdentifier(boundName) ? boundName.text : "";
+			}),
+		);
+		const toAdd = neededHelpers.filter((name) => !bound.has(name));
+		if (toAdd.length > 0) {
 			if (pattern.elements.length > 0) {
 				const lastElementEnd = pattern.elements[pattern.elements.length - 1]!.getEnd();
-				edits.push({ start: lastElementEnd, end: lastElementEnd, text: ", rel" });
+				edits.push({ start: lastElementEnd, end: lastElementEnd, text: `, ${toAdd.join(", ")}` });
 			} else {
 				const closeBrace = pattern.getEnd() - 1;
-				edits.push({ start: closeBrace, end: closeBrace, text: "rel" });
+				edits.push({ start: closeBrace, end: closeBrace, text: toAdd.join(", ") });
 			}
 		}
 	}

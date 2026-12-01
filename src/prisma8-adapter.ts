@@ -16,14 +16,14 @@ import { BetterAuthError } from "@better-auth/core/error";
 // `u.email.eq(...)` come off the field accessor instead). v0.1.0 imported them
 // from `@internal/sql-orm-client`, which does not exist.
 import { and, or, not } from "@prisma/orm-postgres/orm-client";
-// Prisma 8's Postgres `dateTime` family of codecs requires a TC39
-// `Temporal.Instant` and *rejects* a native `Date` outright (see
-// `orm-target-postgres`'s `encodeTemporalValue`). Better Auth, meanwhile,
+// Prisma 8's Postgres Temporal timestamp codecs (`TimestamptzTemporal`, and
+// `DateTime` in contracts emitted before 8.0.0-rc.22) require a TC39
+// `Temporal.Instant` and *reject* a native `Date`. Better Auth, meanwhile,
 // always hands adapters — and expects back — native `Date` objects for
 // every date-typed field, which is exactly what this adapter's
 // `supportsDates: true` promises it. No current Node.js version ships
 // `Temporal` natively, so this package depends on the TC39 reference
-// polyfill and converts transparently at the boundary: dates go out as
+// polyfill and converts those fields at the boundary: dates go out as
 // `Temporal.Instant`, rows come back with real `Date` objects, and neither
 // Better Auth nor the caller of this adapter ever sees Temporal.
 import { Temporal as TemporalPolyfill } from "@js-temporal/polyfill";
@@ -304,9 +304,9 @@ function isTemporalInstant(value: unknown): value is { epochMilliseconds: number
 	);
 }
 
-/** `Date` → `Temporal.Instant`; anything else passes through untouched. */
-function toStorageValue(value: unknown): unknown {
-	return value instanceof Date
+/** `Date` → `Temporal.Instant` for a Temporal-codec column; anything else passes through untouched. */
+function toStorageValue(value: unknown, asInstant: boolean): unknown {
+	return asInstant && value instanceof Date
 		? Temporal.Instant.fromEpochMilliseconds(value.getTime())
 		: value;
 }
@@ -317,9 +317,12 @@ function fromStorageValue(value: unknown): unknown {
 }
 
 /** Shallow-converts every own value of a create/update payload for storage. Better Auth's models are flat, so a shallow walk is sufficient. */
-function toStorageRow(data: Record<string, unknown>): Record<string, unknown> {
+function toStorageRow(
+	data: Record<string, unknown>,
+	isInstantField: (field: string) => boolean,
+): Record<string, unknown> {
 	const out: Record<string, unknown> = {};
-	for (const [key, value] of Object.entries(data)) out[key] = toStorageValue(value);
+	for (const [key, value] of Object.entries(data)) out[key] = toStorageValue(value, isInstantField(key));
 	return out;
 }
 
@@ -348,7 +351,11 @@ function fromStorageRow<T>(row: T): T {
  * that provider, and applying an unverified conversion there risks being
  * wrong in a direction nobody can currently check.
  */
-function withDateConversion(collection: PrismaNextOrmCollection): PrismaNextOrmCollection {
+function withDateConversion(
+	collection: PrismaNextOrmCollection,
+	isInstantField: (field: string) => boolean,
+): PrismaNextOrmCollection {
+	const toStorage = (data: Record<string, unknown>) => toStorageRow(data, isInstantField);
 	const wrap = (query: PrismaNextOrmCollection): PrismaNextOrmCollection => ({
 		where: (predicate) => wrap(query.where(predicate)),
 		select: (...fields) => wrap(query.select(...fields)),
@@ -362,14 +369,14 @@ function withDateConversion(collection: PrismaNextOrmCollection): PrismaNextOrmC
 			const row = await query.first(filter);
 			return row ? fromStorageRow(row) : null;
 		},
-		create: async (data) => fromStorageRow(await query.create(toStorageRow(data))),
+		create: async (data) => fromStorageRow(await query.create(toStorage(data))),
 		update: async (data) => {
-			const row = await query.update(toStorageRow(data));
+			const row = await query.update(toStorage(data));
 			return row ? fromStorageRow(row) : null;
 		},
 		updateAll: async (data) =>
-			(await query.updateAll(toStorageRow(data))).map((row) => fromStorageRow(row)),
-		updateAndCount: (data) => query.updateAndCount(toStorageRow(data)),
+			(await query.updateAll(toStorage(data))).map((row) => fromStorageRow(row)),
+		updateAndCount: (data) => query.updateAndCount(toStorage(data)),
 		delete: async () => {
 			const row = await query.delete();
 			return row ? fromStorageRow(row) : null;
@@ -452,6 +459,30 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 	const dbSupportsTransactions = typeof runTransaction === "function";
 	const schemaNamespace = config.schema ?? "public";
 
+	// Each field's codec, from the contract the client was built with. On
+	// 8.0.0-rc.25 `DateTime` takes a JS `Date`; only a Temporal timestamp codec
+	// (`TimestamptzTemporal`, or a contract emitted by an older release) takes
+	// a `Temporal.Instant`.
+	const contractModels = (
+		db as {
+			contract?: {
+				domain?: {
+					namespaces?: Record<
+						string,
+						{ models?: Record<string, { fields?: Record<string, { type?: { codecId?: string } }> }> }
+					>;
+				};
+			};
+		}
+	).contract?.domain?.namespaces?.[schemaNamespace]?.models;
+	const sendsAsInstant = (model: string, field: string): boolean => {
+		if (config.provider !== "postgresql") return false;
+		// A client without `db.contract` predates per-codec dates: every timestamp took an Instant.
+		if (!contractModels) return true;
+		const codecId = contractModels[toContractModelName(model)]?.fields?.[field]?.type?.codecId;
+		return codecId !== undefined && /^pg\/timestamp(tz)?-temporal@/.test(codecId);
+	};
+
 	/**
 	 * `getOrmCollection` plus the Postgres date-conversion wrapper, in one
 	 * call — every collection the adapter touches goes through here so
@@ -463,7 +494,9 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 		model: string,
 	): PrismaNextOrmCollection => {
 		const collection = getOrmCollection(client, model, schemaNamespace);
-		return config.provider === "postgresql" ? withDateConversion(collection) : collection;
+		return config.provider === "postgresql"
+			? withDateConversion(collection, (field) => sendsAsInstant(model, field))
+			: collection;
 	};
 
 	if (config.transaction === true && !dbSupportsTransactions) {
@@ -568,12 +601,10 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 				// passes through the collection's methods; array values (`in` /
 				// `not_in`) are mapped element-wise. Non-Date values, including
 				// every element of a non-Date array, pass through unchanged.
-				const value =
-					config.provider === "postgresql"
-						? Array.isArray(where.value)
-							? where.value.map((v) => toStorageValue(v))
-							: toStorageValue(where.value)
-						: where.value;
+				const asInstant = sendsAsInstant(model, fieldName);
+				const value = Array.isArray(where.value)
+					? where.value.map((v) => toStorageValue(v, asInstant))
+					: toStorageValue(where.value, asInstant);
 
 				const operator = where.operator ?? "eq";
 				const mode = where.mode ?? "sensitive";
@@ -894,7 +925,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 					for (const row of rows) {
 						const value = row[from];
 						if (value !== null && value !== undefined) {
-							distinctValues.set(joinKeyOf(value), toStorageValue(value));
+							distinctValues.set(joinKeyOf(value), toStorageValue(value, sendsAsInstant(joinKey, to)));
 						}
 					}
 

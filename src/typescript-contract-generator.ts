@@ -24,7 +24,7 @@ export const DEFAULT_TS_CONTRACT_PATH = "prisma/contract.ts";
 /**
  * The module the builder helpers come from. Prisma ships one authoring
  * package per target; the helper *names* are shared (they come from the SQL
- * family pack) but the scalar presets are target-derived, so the import has
+ * family pack) but the `type` constructors are target-derived, so the import has
  * to match the provider.
  *
  * Only the Postgres builder is verified against installed types here — it is
@@ -108,7 +108,7 @@ function memberAccess(object: string, name: string): string {
 export interface EmittedField {
 	/** Contract field key === physical column name. */
 	name: string;
-	/** The full builder chain, e.g. `field.text().optional()`. */
+	/** The full builder chain, e.g. `field.column(type.String()).optional()`. */
 	expression: string;
 	/** Trailing `// …` note, without the slashes. */
 	note?: string | undefined;
@@ -160,12 +160,9 @@ export interface ResolvedModel {
 /**
  * The builder expression for a Better Auth field type.
  *
- * Preset names come from the target pack (`field.text`, `int`, `bigint`,
- * `boolean`, `json`, `dateTime`, `temporal.*`), *not* from the runtime `field`
- * object — the runtime object only carries `column`/`generated`/`namedType`
- * and the scalar helpers are composed onto it at the type level from the
- * pack descriptors. They were read out of
- * `@prisma/orm-target-postgres/dist/pack-*.d.mts`.
+ * Prisma 8.0.0-rc.21 removed field presets (`field.text()`, …): every column
+ * is `field.column(type.X())`, with the same names PSL uses, so a PSL and a
+ * TypeScript contract generated from one schema emit the same contract.
  */
 function baseExpressionFor(
 	field: DBFieldAttribute,
@@ -179,7 +176,7 @@ function baseExpressionFor(
 	// enum would be invalid for a large share of real plugin schemas.
 	if (Array.isArray(type)) {
 		return {
-			expression: "field.text()",
+			expression: "field.column(type.String())",
 			note: `one of: ${type.join(", ")}`,
 			isList: false,
 		};
@@ -187,30 +184,32 @@ function baseExpressionFor(
 
 	switch (type) {
 		case "string":
-			return { expression: "field.text()", isList: false };
+			return { expression: "field.column(type.String())", isList: false };
 		case "number":
 			return {
-				expression: field.bigint ? "field.bigint()" : "field.int()",
+				expression: field.bigint ? "field.column(type.BigInt())" : "field.column(type.Int())",
 				isList: false,
 			};
 		case "boolean":
-			return { expression: "field.boolean()", isList: false };
+			return { expression: "field.column(type.Boolean())", isList: false };
 		case "date": {
 			// `onUpdate` is documented as a database-level on-update trigger,
-			// which is exactly what the target pack's `temporal.updatedAt`
-			// preset installs (execution defaults on both create and update).
-			// It is a Postgres-pack preset, so other targets fall back to a
-			// plain timestamp column.
+			// which is `now` on both create and update, PSL's
+			// `DateTime @onCreate(now()) @onUpdate(now())`.
 			if (field.onUpdate && provider === "postgresql") {
-				return { expression: "field.temporal.updatedAt()", isList: false };
+				return {
+					expression:
+						"field.column(type.DateTime()).onCreate(gen.now()).onUpdate(gen.now())",
+					isList: false,
+				};
 			}
-			return { expression: "field.dateTime()", isList: false };
+			return { expression: "field.column(type.DateTime())", isList: false };
 		}
 		case "json":
 			return provider === "postgresql"
-				? { expression: "field.json()", isList: false }
+				? { expression: "field.column(type.Jsonb())", isList: false }
 				: {
-						expression: "field.text()",
+						expression: "field.column(type.String())",
 						note: "json — SQLite has no native Json type; stored as serialized TEXT",
 						isList: false,
 					};
@@ -218,11 +217,11 @@ function baseExpressionFor(
 		case "number[]": {
 			// `.many()` on the scalar field builder is the array modifier; like
 			// PSL's `String[]` it is a Postgres-only feature.
-			const element = type === "string[]" ? "field.text()" : "field.int()";
+			const element = type === "string[]" ? "field.column(type.String())" : "field.column(type.Int())";
 			return provider === "postgresql"
 				? { expression: `${element}.many()`, isList: true }
 				: {
-						expression: "field.text()",
+						expression: "field.column(type.String())",
 						note: `${type} — SQLite has no scalar lists; stored as a serialized TEXT value`,
 						isList: false,
 					};
@@ -260,7 +259,7 @@ function defaultCallFor(field: DBFieldAttribute): string | undefined {
 
 /** The id column's builder chain. */
 function idExpressionFor(useNumberId: boolean, useUUID: boolean): string {
-	// `field.text().id()` is the TS spelling of PSL's `String @id` with no
+	// `field.column(type.String()).id()` is the TS spelling of PSL's `String @id` with no
 	// default: Better Auth generates ids in application code, so the column
 	// must not carry a generator.
 	//
@@ -269,12 +268,10 @@ function idExpressionFor(useNumberId: boolean, useUUID: boolean): string {
 	// through `.defaultSql()`, which lowers to the same
 	// `{ kind: "function", expression }` column default PSL's
 	// `@default(autoincrement())` produces.
-	if (useNumberId) return 'field.int().id().defaultSql("autoincrement()")';
+	if (useNumberId) return 'field.column(type.Int()).id().defaultSql("autoincrement()")';
 
 	// `useUUID` is the id counterpart for `advanced.database.generateId:
-	// "uuid"`. `field.id.uuidv7String()` is the Postgres pack's dedicated
-	// preset for exactly this — PSL's matching spelling is
-	// `@default(uuid(7))` (see `schema-generator.ts`'s `resolveModels`), and
+	// "uuid"`. PSL's matching spelling is `@onCreate(uuid(7))` (see `schema-generator.ts`'s `resolveModels`), and
 	// both lower to the *identical* internal representation
 	// (`{ kind: "generator", id: "uuidv7" }`, verified by reading
 	// `orm-target-postgres`'s `postgresDefaultFunctionRegistryEntries`
@@ -282,21 +279,22 @@ function idExpressionFor(useNumberId: boolean, useUUID: boolean): string {
 	// same way.
 	//
 	// Generation is *client-side* — the ORM runtime mints the UUID before the
-	// insert, the same mechanism `field.temporal.createdAt()`'s `instantNow`
-	// generator uses — not a database default, so there is no PostgreSQL
+	// insert, the same mechanism `gen.now()` uses — not a database default, so there is no PostgreSQL
 	// version floor the way a raw `gen_random_uuid()` default would have.
 	// v7 (not v4): time-ordered, which gives better B-tree locality than a
 	// fully-random primary key on an insert-heavy table.
 	//
-	// The preset's column is `character(36)` (`sql/char@1`), not `text` —
+	// `UuidString` is `character(36)` (`sql/char@1`), not `text`, kept from
+	// the removed `field.id.uuidv7String()` preset so existing contracts do
+	// not change —
 	// unlike `useNumberId`'s `Int`, this needs no foreign key override below:
-	// verified directly (a `character(36)` id with a plain `field.text()`
+	// verified directly (a `character(36)` id with a plain `String`
 	// foreign key creates, enforces the FK constraint, and looks up
 	// correctly) that Postgres's "character" type family interoperates with
 	// `text` for both FK constraints and equality, unlike `integer`/`text`.
-	if (useUUID) return "field.id.uuidv7String()";
+	if (useUUID) return "field.column(type.UuidString()).id().onCreate(gen.uuid(7))";
 
-	return "field.text().id()";
+	return "field.column(type.String()).id()";
 }
 
 /** Resolves every table into the pieces the renderer emits. */
@@ -371,7 +369,7 @@ export function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 			const references = attribute.references;
 			const target = references ? models.get(references.model) : undefined;
 			if (references && target && references.field === "id" && useNumberId) {
-				expression = "field.int()";
+				expression = "field.column(type.Int())";
 			}
 
 			// `required` defaults to true; only an explicit `false` is optional.
@@ -723,22 +721,23 @@ function existingModelNames(schema: string): Set<string> {
 /**
  * The import statement.
  *
- * Only `defineContract` is imported. The scalar field helpers (`field.text`,
- * `field.json`, `field.temporal.updatedAt`, …) are **pack-derived**: the
- * `field` value exported from `@prisma/orm-postgres/contract-builder` carries
- * only `column` / `generated` / `namedType`, and the target pack's presets are
- * composed onto the `field` handed to the `defineContract(scaffold, factory)`
- * factory (`ComposedAuthoringHelpers`). So the models are declared inside the
- * factory, where `field`, `model` and `rel` are in scope, rather than at
- * module top level.
+ * Only `defineContract` is imported. The models are declared inside the
+ * `defineContract(scaffold, factory)` factory, which hands them `field`,
+ * `model`, `type`, `gen` and `rel` already composed with the target pack.
  */
 function renderImport(provider: GenerateContractOptions["provider"]): string {
 	return `import { defineContract } from ${quote(builderModuleFor(provider))};`;
 }
 
 /** The factory's destructured helper list, narrowed to what the body uses. */
+/** True when any field of these models calls a `gen.*` generator. */
+export function usesGenerators(models: ResolvedModel[]): boolean {
+	return models.some((m) => m.fields.some((f) => f.expression.includes("gen.")));
+}
+
 function renderHelpers(models: ResolvedModel[]): string {
-	const names = ["field", "model"];
+	const names = ["field", "model", "type"];
+	if (usesGenerators(models)) names.push("gen");
 	if (models.some((m) => m.relations.length > 0)) names.push("rel");
 	return `({ ${names.join(", ")} })`;
 }
@@ -817,7 +816,7 @@ export function generateContractTypeScript(
 		"// Added by better-auth-adapter-prisma8 via `@better-auth/cli generate`.",
 		"//",
 		"// Paste these declarations inside the `defineContract(…, ({ field, model,",
-		"// rel }) => { … })` factory of your existing contract, before the",
+		"// type, gen, rel }) => { … })` factory of your existing contract, before the",
 		"// `return` statement, then add each new model to the `models` map it",
 		"// returns:",
 	];

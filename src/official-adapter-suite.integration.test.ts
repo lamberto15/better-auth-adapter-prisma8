@@ -43,7 +43,7 @@ if (DIRECT_URL) {
 }
 
 async function runLiveSuite(url: string) {
-	// Prisma 8 rc's `field.dateTime()` codec requires the TC39 Temporal
+	// Prisma 8 rc's `field.column(type.DateTime())` codec requires the TC39 Temporal
 	// global, which no current Node.js version ships natively. Any real app
 	// on this rc needs a polyfill; the adapter can't work around it.
 	const { Temporal } = await import("@js-temporal/polyfill");
@@ -77,7 +77,7 @@ async function runLiveSuite(url: string) {
 	 * adapter now declares `supportsUUIDs: true` on PostgreSQL (matching
 	 * Kysely, Drizzle, and Prisma classic's own adapters), so
 	 * `uuidTestSuite` omits the id from every insert too — expecting
-	 * `field.id.uuidv7String()` (see `buildContract` below) to generate it
+	 * `field.column(type.UuidString()).id().onCreate(gen.uuid(7))` (see `buildContract` below) to generate it
 	 * client-side, in the ORM runtime, before the insert reaches the
 	 * database. A contract with no id preset at all fails the same way
 	 * `serial` mode did before it got its own `IdMode`.
@@ -96,7 +96,7 @@ async function runLiveSuite(url: string) {
 	 * ids for some `forceAllowId` cases, and `BY DEFAULT` accepts both a
 	 * supplied value and an omitted one.
 	 *
-	 * `uuid` mode needs no SQL-level default at all: `field.id.uuidv7String()`
+	 * `uuid` mode needs no SQL-level default at all: `field.column(type.UuidString()).id().onCreate(gen.uuid(7))`
 	 * (see `buildContract` below) generates the id *client-side*, in the ORM
 	 * runtime, before the insert — the same mechanism `createdAt`'s
 	 * `instantNow` generator uses. A plain `TEXT` column, matching how
@@ -268,13 +268,13 @@ async function runLiveSuite(url: string) {
 
 	/** The matching Prisma Next contract for the same resolved schema. */
 	const buildContract = (tables: Record<string, any>, mode: IdMode) =>
-		defineContract({}, ({ field, model }) => {
+		defineContract({}, ({ field, model, type, gen }) => {
 			const idField = () => {
-				if (mode === "serial") return field.int().id();
-				if (mode === "uuid") return field.id.uuidv7String();
-				return field.text().id();
+				if (mode === "serial") return field.column(type.Int()).id();
+				if (mode === "uuid") return field.column(type.UuidString()).id().onCreate(gen.uuid(7));
+				return field.column(type.String()).id();
 			};
-			const fkField = () => (mode === "serial" ? field.int() : field.text());
+			const fkField = () => (mode === "serial" ? field.column(type.Int()) : field.column(type.String()));
 
 			const scalarFor = (attribute: any): any => {
 				if (attribute.references) {
@@ -283,22 +283,22 @@ async function runLiveSuite(url: string) {
 					const target = referencedAttribute(tables, attribute.references);
 					return target ? scalarFor(target) : fkField();
 				}
-				if (Array.isArray(attribute.type)) return field.text();
+				if (Array.isArray(attribute.type)) return field.column(type.String());
 				switch (attribute.type) {
 					case "string":
-						return field.text();
+						return field.column(type.String());
 					case "number":
-						return attribute.bigint ? field.bigint() : field.int();
+						return attribute.bigint ? field.column(type.BigInt()) : field.column(type.Int());
 					case "boolean":
-						return field.boolean();
+						return field.column(type.Boolean());
 					case "date":
-						return field.dateTime();
+						return field.column(type.DateTime());
 					case "json":
-						return field.json();
+						return field.column(type.Jsonb());
 					case "string[]":
-						return field.text().many();
+						return field.column(type.String()).many();
 					case "number[]":
-						return field.int().many();
+						return field.column(type.Int()).many();
 					default:
 						throw new Error(
 							`Unsupported Better Auth field type: ${String(attribute.type)}`,

@@ -36,10 +36,10 @@ describe("proves the generator is schema-generic, not hardcoded to Better Auth's
 		const code = generateContractTypeScript({ tables: madeUpSchema, provider: "postgresql" });
 		expect(code).toContain('model("Widget"');
 		expect(code).toContain('model("Manufacturer"');
-		expect(code).toContain("serial_no: field.text().unique()");
+		expect(code).toContain("serial_no: field.column(type.String()).unique()");
 		expect(code).toContain('.column("serial_no")');
-		expect(code).toContain("wattage: field.int()");
-		expect(code).toContain("isRecalled: field.boolean().optional()");
+		expect(code).toContain("wattage: field.column(type.Int())");
+		expect(code).toContain("isRecalled: field.column(type.Boolean()).optional()");
 		expect(code).toContain("rel.belongsTo(Manufacturer");
 		expect(code).toContain("rel.hasMany(Widget");
 		expect(code).toContain('onDelete: "restrict"');
@@ -54,7 +54,7 @@ describe("proves the generator is schema-generic, not hardcoded to Better Auth's
 			"import { defineContract } from '@prisma/orm-postgres/contract-builder';",
 			"export const contract = defineContract({}, ({ field, model }) => {",
 			"  const Manufacturer = model('Manufacturer', {",
-			"    fields: { id: field.text().id(), legalName: field.text(), notes: field.text().optional() },",
+			"    fields: { id: field.column(type.String()).id(), legalName: field.column(type.String()), notes: field.column(type.String()).optional() },",
 			"  });",
 			"  return { models: { Manufacturer } };",
 			"});",
@@ -67,7 +67,7 @@ describe("proves the generator is schema-generic, not hardcoded to Better Auth's
 
 		expect(result.unsupportedReason).toBeUndefined();
 		expect(result.code).toBeTruthy();
-		expect(result.code).toContain("notes: field.text().optional()"); // untouched
+		expect(result.code).toContain("notes: field.column(type.String()).optional()"); // untouched
 		expect(result.code).toContain('model("Widget"');
 		expect(result.code).toContain("rel.hasMany(Widget");
 

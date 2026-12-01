@@ -107,7 +107,7 @@ describe("mergeTypeScriptContract — structural recognition", () => {
 			'import { defineContract } from "@prisma/orm-postgres/contract-builder";',
 			"const extra = {};",
 			"export const contract = defineContract({}, ({ field, model }) => {",
-			'  const User = model("User", { fields: { id: field.text().id() } }).sql({ table: "user" });',
+			'  const User = model("User", { fields: { id: field.column(type.String()).id() } }).sql({ table: "user" });',
 			"  return { models: { User, ...extra } };",
 			"});",
 		].join("\n");
@@ -156,7 +156,7 @@ describe("mergeTypeScriptContract — structural recognition", () => {
 			'import { defineContract } from "@prisma/orm-postgres/contract-builder";',
 			"const cond = true;",
 			"export const contract = defineContract({}, ({ field, model, rel }) => {",
-			'  const User = model("User", { fields: { id: field.text().id() } }).sql({ table: "user" });',
+			'  const User = model("User", { fields: { id: field.column(type.String()).id() } }).sql({ table: "user" });',
 			"  return { models: { User: cond ? User : User } };",
 			"});",
 		].join("\n");

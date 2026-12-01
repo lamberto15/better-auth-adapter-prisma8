@@ -98,7 +98,7 @@ describe("file shape", () => {
 
 	it("uses the scaffold + factory overload so pack helpers are in scope", () => {
 		expect(generate()).toContain(
-			"export const contract = defineContract({}, ({ field, model, rel }) => {",
+			"export const contract = defineContract({}, ({ field, model, type, gen, rel }) => {",
 		);
 	});
 
@@ -115,7 +115,7 @@ describe("file shape", () => {
 			tables: { user: coreTables.user },
 			provider: "postgresql",
 		});
-		expect(code).toContain("({ field, model }) => {");
+		expect(code).toContain("({ field, model, type, gen }) => {");
 	});
 
 	it("declares no datasource or generator", () => {
@@ -221,19 +221,19 @@ describe("field types", () => {
 			nl: { type: "number[]", required: true },
 			lit: { type: ["active", "revoked"], required: true },
 		});
-		expect(code).toContain("s: field.text(),");
-		expect(code).toContain("n: field.int(),");
-		expect(code).toContain("big: field.bigint(),");
-		expect(code).toContain("b: field.boolean(),");
-		expect(code).toContain("d: field.dateTime(),");
-		expect(code).toContain("j: field.json(),");
+		expect(code).toContain("s: field.column(type.String()),");
+		expect(code).toContain("n: field.column(type.Int()),");
+		expect(code).toContain("big: field.column(type.BigInt()),");
+		expect(code).toContain("b: field.column(type.Boolean()),");
+		expect(code).toContain("d: field.column(type.DateTime()),");
+		expect(code).toContain("j: field.column(type.Jsonb()),");
 		// `.many()` is the scalar-list modifier on the field builder.
-		expect(code).toContain("sl: field.text().many(),");
-		expect(code).toContain("nl: field.int().many(),");
+		expect(code).toContain("sl: field.column(type.String()).many(),");
+		expect(code).toContain("nl: field.column(type.Int()).many(),");
 		// A literal union is a plain text column plus a note — a synthesized
 		// enum would be invalid for the many plugin schemas whose literals are
 		// not bare identifiers.
-		expect(code).toContain("lit: field.text(), // one of: active, revoked");
+		expect(code).toContain("lit: field.column(type.String()), // one of: active, revoked");
 	});
 
 	it("degrades json and scalar lists on SQLite, with a note", () => {
@@ -250,8 +250,8 @@ describe("field types", () => {
 			provider: "sqlite",
 		});
 		expect(code).toContain('from "@prisma/orm-sqlite/contract-builder"');
-		expect(code).toContain("j: field.text(), // json — SQLite");
-		expect(code).toContain("sl: field.text(), // string[] — SQLite");
+		expect(code).toContain("j: field.column(type.String()), // json — SQLite");
+		expect(code).toContain("sl: field.column(type.String()), // string[] — SQLite");
 	});
 
 	it("treats `required` as true unless explicitly false", () => {
@@ -260,22 +260,22 @@ describe("field types", () => {
 			explicitTrue: { type: "string", required: true },
 			explicitFalse: { type: "string", required: false },
 		});
-		expect(code).toContain("implicit: field.text(),");
-		expect(code).toContain("explicitTrue: field.text(),");
-		expect(code).toContain("explicitFalse: field.text().optional(),");
+		expect(code).toContain("implicit: field.column(type.String()),");
+		expect(code).toContain("explicitTrue: field.column(type.String()),");
+		expect(code).toContain("explicitFalse: field.column(type.String()).optional(),");
 	});
 
 	it("never makes a scalar list optional", () => {
 		// `.many().optional()` is the array-of-null shape, not the PSL `String[]`
 		// the sibling generator emits; PSL rejects `String[]?` outright.
 		const code = fieldsOf({ tags: { type: "string[]", required: false } });
-		expect(code).toContain("tags: field.text().many(),");
+		expect(code).toContain("tags: field.column(type.String()).many(),");
 		expect(code).not.toContain(".many().optional()");
 	});
 
 	it("emits .unique() for a unique field", () => {
 		expect(fieldsOf({ email: { type: "string", unique: true } })).toContain(
-			"email: field.text().unique(),",
+			"email: field.column(type.String()).unique(),",
 		);
 	});
 
@@ -294,17 +294,17 @@ describe("field types", () => {
 			},
 		});
 		expect(called).toBe(false);
-		expect(code).toContain("flag: field.boolean().default(false),");
-		expect(code).toContain("count: field.int().default(3),");
-		expect(code).toContain('label: field.text().default("he said \\"hi\\""),');
+		expect(code).toContain("flag: field.column(type.Boolean()).default(false),");
+		expect(code).toContain("count: field.column(type.Int()).default(3),");
+		expect(code).toContain('label: field.column(type.String()).default("he said \\"hi\\""),');
 		// A thunk is per-write, not a column default — noted, never emitted.
 		expect(code).toContain(
-			"computed: field.dateTime(), // default is computed by Better Auth on write",
+			"computed: field.column(type.DateTime()), // default is computed by Better Auth on write",
 		);
 	});
 
 	it("uses the updatedAt preset for an onUpdate timestamp", () => {
-		expect(generate()).toContain("updatedAt: field.temporal.updatedAt(),");
+		expect(generate()).toContain("updatedAt: field.column(type.DateTime()).onCreate(gen.now()).onUpdate(gen.now()),");
 	});
 
 	it("keys fields by the physical name and pins the rename with .column()", () => {
@@ -313,51 +313,51 @@ describe("field types", () => {
 		const code = fieldsOf({
 			accountId: { type: "string", fieldName: "account_id" },
 		});
-		expect(code).toContain('account_id: field.text().column("account_id"),');
+		expect(code).toContain('account_id: field.column(type.String()).column("account_id"),');
 		expect(code).not.toContain("accountId:");
 	});
 
 	it("quotes field keys that are not bare identifiers", () => {
 		const code = fieldsOf({ weird: { type: "string", fieldName: "a-b" } });
-		expect(code).toContain('"a-b": field.text().column("a-b"),');
+		expect(code).toContain('"a-b": field.column(type.String()).column("a-b"),');
 	});
 
 	it("notes a sortable field", () => {
 		expect(fieldsOf({ name: { type: "string", sortable: true } })).toContain(
-			"name: field.text(), // sortable",
+			"name: field.column(type.String()), // sortable",
 		);
 	});
 });
 
 describe("ids", () => {
 	it("emits an application-generated text id by default", () => {
-		expect(generate()).toContain("id: field.text().id(),");
+		expect(generate()).toContain("id: field.column(type.String()).id(),");
 		expect(generate()).toContain("// id is generated by Better Auth");
 	});
 
 	it("emits an integer identity id under useNumberId", () => {
 		const code = generate({ useNumberId: true });
-		expect(code).toContain('id: field.int().id().defaultSql("autoincrement()"),');
+		expect(code).toContain('id: field.column(type.Int()).id().defaultSql("autoincrement()"),');
 	});
 
 	it("retypes foreign keys to match a numeric id", () => {
 		// Better Auth types every FK as `string` because it never sees the
 		// column type; Prisma rejects a relation whose scalars disagree.
-		expect(generate({ useNumberId: true })).toContain("userId: field.int(),");
-		expect(generate()).toContain("userId: field.text(),");
+		expect(generate({ useNumberId: true })).toContain("userId: field.column(type.Int()),");
+		expect(generate()).toContain("userId: field.column(type.String()),");
 	});
 
 	it("emits a database-generated uuid id under useUUID", () => {
 		const code = generate({ useUUID: true });
-		expect(code).toContain("id: field.id.uuidv7String(),");
+		expect(code).toContain("id: field.column(type.UuidString()).id().onCreate(gen.uuid(7)),");
 		expect(code).not.toContain("// id is generated by Better Auth");
 	});
 
 	it("leaves foreign keys as text under useUUID, unlike useNumberId", () => {
-		// The id column stays `field.text()` under `useUUID` (only the default
+		// The id column stays `field.column(type.String())` under `useUUID` (only the default
 		// changes), so — unlike `useNumberId` — no foreign key needs a
 		// matching override.
-		expect(generate({ useUUID: true })).toContain("userId: field.text(),");
+		expect(generate({ useUUID: true })).toContain("userId: field.column(type.String()),");
 	});
 
 	it("prefers useNumberId when both useNumberId and useUUID are set", () => {
@@ -366,7 +366,7 @@ describe("ids", () => {
 		// generator still has to pick one deterministically rather than
 		// emitting something inconsistent.
 		const code = generate({ useNumberId: true, useUUID: true });
-		expect(code).toContain('id: field.int().id().defaultSql("autoincrement()"),');
+		expect(code).toContain('id: field.column(type.Int()).id().defaultSql("autoincrement()"),');
 		expect(code).not.toContain("gen_random_uuid()");
 	});
 });
@@ -577,7 +577,7 @@ describe("merging into an existing TypeScript contract", () => {
 	const existing = [
 		'import { defineContract } from "@prisma/orm-postgres/contract-builder";',
 		"export default defineContract({}, ({ field, model }) => {",
-		'  const UserFields = model("User", { fields: { id: field.text().id() } });',
+		'  const UserFields = model("User", { fields: { id: field.column(type.String()).id() } });',
 		'  const User = UserFields.sql({ table: "user" });',
 		"  return { models: { User } };",
 		"});",
