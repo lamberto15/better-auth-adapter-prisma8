@@ -1788,6 +1788,135 @@ describe("v0.1.0 regressions", () => {
 		});
 	});
 
+	describe("joins through contract relations (.include)", () => {
+		const joinsEnabled: BetterAuthOptions = { advanced: { database: { joins: true } } };
+		const relation = (model: string, cardinality: string, local: string, target: string) => ({
+			to: { namespace: "public", model },
+			cardinality,
+			on: { localFields: [local], targetFields: [target] },
+		});
+
+		/** A base collection that records `.include(...)` calls and returns `rows` as the ORM would. */
+		function makeIncludingCollection(rows: Record<string, unknown>[]) {
+			const include = vi.fn();
+			const collection = {
+				where: () => collection,
+				select: () => collection,
+				take: () => collection,
+				include: (...args: unknown[]) => {
+					include(...args);
+					return collection;
+				},
+				all: async () => rows.map((r) => ({ ...r })),
+				first: async () => (rows[0] ? { ...rows[0] } : null),
+			} as unknown as PrismaNextOrmCollection;
+			return { collection, include };
+		}
+
+		const dbWith = (
+			collections: Record<string, { collection: PrismaNextOrmCollection }>,
+			relations: Record<string, Record<string, unknown>>,
+		): PrismaNextDb => ({
+			orm: {
+				public: Object.fromEntries(
+					Object.entries(collections).map(([name, { collection }]) => [name, collection]),
+				),
+			},
+			contract: {
+				domain: {
+					namespaces: {
+						public: {
+							models: Object.fromEntries(
+								Object.entries(collections).map(([name]) => [
+									name,
+									{ fields: {}, relations: relations[name] ?? {} },
+								]),
+							),
+						},
+					},
+				},
+			},
+		} as PrismaNextDb);
+
+		it("loads a to-many join with .include, limited per row in SQL, and converts nested dates", async () => {
+			const user = makeIncludingCollection([
+				{ id: "u1", sessions: [{ id: "s1", userId: "u1", expiresAt: { epochMilliseconds: 0 } }] },
+				{ id: "u2", sessions: [] },
+			]);
+			const session = makeCollection([]);
+			const sessionWhereSpy = vi.spyOn(session.collection, "where");
+			const db = dbWith(
+				{ User: user, Session: session },
+				{ User: { sessions: relation("Session", "1:N", "id", "userId") } },
+			);
+			const adapter = prisma8Adapter(db, { provider: "postgresql" })(joinsEnabled);
+
+			const result: any[] = await adapter.findMany({
+				model: "user",
+				where: [],
+				limit: 100,
+				join: { session: { limit: 2 } },
+			});
+
+			expect(user.include).toHaveBeenCalledTimes(1);
+			const [relationName, refine] = user.include.mock.calls[0]!;
+			expect(relationName).toBe("sessions");
+			const branch = { take: vi.fn(() => branch) };
+			refine(branch);
+			expect(branch.take).toHaveBeenCalledWith(2);
+			expect(result[0].session).toEqual([
+				expect.objectContaining({ id: "s1", expiresAt: new Date(0) }),
+			]);
+			expect(result[0].sessions).toBeUndefined();
+			expect(result[1].session).toEqual([]);
+			expect(sessionWhereSpy).not.toHaveBeenCalled();
+		});
+
+		it("loads a to-one join with .include for findOne", async () => {
+			const session = makeIncludingCollection([
+				{ id: "s1", userId: "u1", owner: { id: "u1", name: "a" } },
+			]);
+			const db = dbWith(
+				{ Session: session, User: makeCollection([]) },
+				{ Session: { owner: relation("User", "N:1", "userId", "id") } },
+			);
+			const adapter = prisma8Adapter(db, { provider: "postgresql" })(joinsEnabled);
+
+			const result: any = await adapter.findOne({
+				model: "session",
+				where: [{ field: "id", value: "s1" }],
+				join: { user: true },
+			});
+
+			expect(session.include).toHaveBeenCalledWith("owner", undefined);
+			expect(result.user).toEqual(expect.objectContaining({ id: "u1", name: "a" }));
+		});
+
+		it("falls back to one batched query when the contract declares no matching relation", async () => {
+			const opLog: string[] = [];
+			const user = makeIncludingCollection([{ id: "u1" }, { id: "u2" }]);
+			const session = makeCollection([{ id: "s1", userId: "u1" }], { opLog });
+			// A relation on other columns is not Better Auth's join.
+			const db = dbWith(
+				{ User: user, Session: session },
+				{ User: { sessions: relation("Session", "1:N", "id", "otherUserId") } },
+			);
+			const adapter = prisma8Adapter(db, { provider: "postgresql" })(joinsEnabled);
+
+			const result: any[] = await adapter.findMany({
+				model: "user",
+				where: [],
+				limit: 100,
+				join: { session: true },
+			});
+
+			expect(user.include).not.toHaveBeenCalled();
+			expect(opLog).toEqual(['userId.in:["u1","u2"]']);
+			expect(result.find((r: any) => r.id === "u1").session.map((s: any) => s.id)).toEqual(["s1"]);
+			expect(result.find((r: any) => r.id === "u2").session).toEqual([]);
+		});
+	});
+
 	it("uses deleteAndCount for deleteMany instead of a select-then-delete round trip", async () => {
 		const user = makeCollection([
 			{ id: "1", name: "dupe" },
