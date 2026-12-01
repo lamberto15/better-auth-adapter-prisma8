@@ -1,8 +1,8 @@
 # Contract generation
 
-How `@better-auth/cli generate` produces a Prisma 8 contract with this adapter,
+How `npx auth generate` (Better Auth's CLI) produces a Prisma 8 contract with this adapter,
 and what happens when you run it again. For the quick version, see the
-[README](../README.md#generating-the-contract).
+[README](../README.md#3-add-the-auth-models-to-your-contract).
 
 ## What gets generated
 
@@ -53,17 +53,19 @@ what the adapter returns, so the adapter always returns a **complete** contract:
 - **No contract yet:** a complete file is written.
 - **PSL contract with missing models:** the missing models are added to your
   existing contract and the full file is written. Nothing is lost.
-- **TypeScript contract with missing models:** the file is parsed with the
-  TypeScript compiler API and the new models are inserted. Your existing code,
-  comments and formatting are left untouched. This needs `typescript`
-  installed (an optional peer dependency).
+- **TypeScript contract with missing models:** the file is parsed (with a
+  bundled parser, so it works the same whatever TypeScript version you use)
+  and the new models are inserted. Your existing code, comments and
+  formatting are left untouched. On MongoDB, `generate` prints the code to
+  paste in instead.
 - **Nothing missing:** the CLI prints *"Your schema is already up to date."*
   and changes nothing.
 
 The TypeScript merge only runs when it recognizes the file's shape: a single
 `defineContract(scaffold, ({ field, model, type, gen, rel }) => { ... })` call with a
 block body that ends in `return { models: { ... } }`, where each model is a
-top-level `const Name = model("Name", {...})` (optionally chained with
+`const Name = model("Name", {...})` inside the factory or at the top of the
+file (optionally chained with
 `.sql(...)` / `.attributes(...)`) and appears in `models` as `Name,` or
 `Name: Name.relations({...})`. That's the shape `create-prisma` scaffolds and
 the generator itself emits.
@@ -123,9 +125,9 @@ model gets a single optional back-relation (`profile Profile?` in PSL,
   a CHECK constraint that the value is one of them. A value that isn't a valid
   member name is stored verbatim under a sanitized name
   (`pending_approval = "pending-approval"`). Equality, `in`, `contains` and
-  case-insensitive filters work as on any text column. On SQLite, and when
-  `generate` adds models to an existing TypeScript contract, they stay
-  `String` with a `// one of: …` comment.
+  case-insensitive filters work as on any text column. On the other
+  databases, and when `generate` adds models to an existing TypeScript
+  contract, they stay `String` with a `// one of: …` comment.
 
 ## Schema (namespace)
 
