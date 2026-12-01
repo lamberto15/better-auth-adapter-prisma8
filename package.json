@@ -40,6 +40,7 @@
 		"auth",
 		"authentication",
 		"postgresql",
+		"mongodb",
 		"typescript"
 	],
 	"engines": {
@@ -50,7 +51,7 @@
 		"build": "tsdown",
 		"test": "vitest run",
 		"test:watch": "vitest",
-		"test:offline": "vitest run --exclude \"**/official-adapter-suite.integration.test.ts\"",
+		"test:offline": "vitest run --exclude \"**/official-adapter-suite*.integration.test.ts\"",
 		"test:coverage": "vitest run --coverage",
 		"typecheck": "tsc --noEmit",
 		"prepublishOnly": "pnpm run typecheck && pnpm run test:offline && pnpm run build",
@@ -63,10 +64,14 @@
 	},
 	"peerDependencies": {
 		"@better-auth/core": "^1.7.2",
+		"@prisma/orm-mongo": "^8.0.0-rc.25",
 		"@prisma/orm-postgres": "^8.0.0-rc.21",
 		"typescript": "^6.0.0"
 	},
 	"peerDependenciesMeta": {
+		"@prisma/orm-mongo": {
+			"optional": true
+		},
 		"typescript": {
 			"optional": true
 		}
@@ -76,11 +81,13 @@
 		"@better-auth/test-utils": "1.7.29",
 		"@changesets/changelog-github": "^2.0.0",
 		"@changesets/cli": "^3.1.0",
+		"@prisma/orm-mongo": "8.0.0-rc.25",
 		"@prisma/orm-postgres": "8.0.0-rc.25",
 		"@types/node": "^26.6.11",
 		"@types/pg": "^8.23.1",
 		"@vitest/coverage-v8": "^5.1.2",
 		"better-auth": "1.7.29",
+		"mongodb": "^7.9.1",
 		"pg": "^8.23.0",
 		"temporal-polyfill": "^1.0.9",
 		"tsdown": "^0.23.7",

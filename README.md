@@ -47,7 +47,7 @@ export const auth = betterAuth({
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `provider` | `"postgresql" \| "sqlite"` | *required* | The database your Prisma client uses. Use `"postgresql"`; see [Limitations](#limitations). |
+| `provider` | `"postgresql" \| "sqlite" \| "mongodb"` | *required* | The database your Prisma client uses: `"postgresql"`, or `"mongodb"` (see [MongoDB](#mongodb)). See [Limitations](#limitations). |
 | `schema` | `string` | `"public"` | The PostgreSQL schema your auth models live in (`db.orm.<schema>.<Model>`). |
 | `transaction` | `boolean` | `false` | Run Better Auth's multi-step writes in a real database transaction. **Recommended: `true`.** |
 | `usePlural` | `boolean` | `false` | Set if your model/table names are plural. |
@@ -84,10 +84,36 @@ writes without a transaction (that's Better Auth's own default), so a failure
 partway through can leave some writes behind. With `true`, they run in a real
 database transaction and roll back together on error.
 
+## MongoDB
+
+Pass a client from `@prisma/orm-mongo/runtime` with `provider: "mongodb"`:
+
+```ts
+import mongo from "@prisma/orm-mongo/runtime";
+const db = mongo({ contract, url: process.env.DATABASE_URL! });
+export const auth = betterAuth({ database: prisma8Adapter(db, { provider: "mongodb" }) });
+```
+
+- `generate` writes Mongo PSL or TypeScript: one collection per Better Auth
+  table (named like the table, which is how the adapter finds it:
+  `db.orm.<collection>`), ids stored as `ObjectId` under `_id` (like Better
+  Auth's own MongoDB adapter), or as `String` with `generateId: "uuid"` or a
+  custom generator. Then `prisma contract emit` and `prisma db init`.
+- **No transactions.** Prisma 8's Mongo client has none, so `transaction: true`
+  throws. Single-row operations that need atomicity (consuming a
+  verification token, incrementing a counter) use MongoDB's atomic
+  `findOneAndDelete` / `findOneAndUpdate` and are race-free without one.
+- MongoDB has no foreign keys: nothing cascades on delete, and the contract has
+  no defaults (Better Auth applies them on write). Numeric ids
+  (`generateId: "serial"`) aren't supported, same as Better Auth's own adapter.
+- `count` reads the matching ids, because the Mongo ORM has no count yet.
+- The package still imports `@prisma/orm-postgres`, so install it alongside
+  `@prisma/orm-mongo`.
+
 ## Limitations
 
-- **PostgreSQL only.** `provider: "sqlite"` exists for when Prisma 8 adds
-  SQLite, but it's untested until then. MongoDB isn't supported.
+- **PostgreSQL and MongoDB.** `provider: "sqlite"` exists for when Prisma 8 adds
+  SQLite, but it's untested until then.
 - **Migrations go through Prisma.** Use `generate` plus Prisma's own
   migration commands; Better Auth's built-in migrate command isn't supported.
 - **Joins are batched, not a single SQL `JOIN`.** With

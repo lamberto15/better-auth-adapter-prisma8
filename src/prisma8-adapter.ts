@@ -11,6 +11,7 @@ import type {
 } from "@better-auth/core/db/adapter";
 import { createAdapterFactory } from "@better-auth/core/db/adapter";
 import { BetterAuthError } from "@better-auth/core/error";
+import { prisma8MongoAdapter } from "./mongo-adapter";
 // The standalone predicate combinators. Prisma's ORM client reference puts
 // these on `@prisma/orm-postgres/orm-client` (the field-level operators like
 // `u.email.eq(...)` come off the field accessor instead). v0.1.0 imported them
@@ -185,14 +186,14 @@ export interface Prisma8AdapterConfig {
 	/**
 	 * Which Prisma Next target façade `db` was built from.
 	 *
-	 * Mongo is intentionally not accepted here yet: its ORM lane has no
-	 * `db.transaction(...)`, no `db.sql`, and a different (lowercase plural)
-	 * model-root addressing scheme, so `consumeOne` / `incrementOne` (which
-	 * both rely on a transactional read-then-guarded-write) cannot be
-	 * expressed the same way. Track this in the adapter's issue tracker
-	 * before widening the union.
+	 * `"mongodb"` (a client from `@prisma/orm-mongo/runtime`) runs on its own
+	 * lane in `./mongo-adapter`: collections are addressed as
+	 * `db.orm.<collection>`, there is no `db.transaction(...)` (so
+	 * `transaction: true` is refused), and `consumeOne` / `incrementOne` use
+	 * Mongo's atomic `findOneAndDelete` / `findOneAndUpdate` instead of a
+	 * transactional read-then-write.
 	 */
-	provider: "postgresql" | "sqlite";
+	provider: "postgresql" | "sqlite" | "mongodb";
 
 	/**
 	 * The database schema namespace models are addressed under —
@@ -504,6 +505,8 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 			"[prisma8] `transaction: true` was requested but the provided Prisma Next client has no `db.transaction(...)`. Prisma 8 provides one on PostgreSQL but not on MongoDB — use a Postgres client, or set `transaction: false`.",
 		);
 	}
+
+	if (config.provider === "mongodb") return prisma8MongoAdapter(db, config);
 
 	// Bound by the returned `(options) => adapter` call. Held in a mutable
 	// closure because `createAdapterFactory` needs the config (including the
