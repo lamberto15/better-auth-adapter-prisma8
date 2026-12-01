@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1
+
+### Patch Changes
+
+- [#62](https://github.com/lamberto15/better-auth-adapter-prisma8/pull/62) [`8531bc4`](https://github.com/lamberto15/better-auth-adapter-prisma8/commit/8531bc409a49aad130e1b8f37b9c1713a10c1e13) Thanks [@lamberto15](https://github.com/lamberto15)! - Generated contracts now name Better Auth's current CLI, `npx auth generate`, in their header comment. The old `@better-auth/cli` package is deprecated.
+  
+  The documentation is reorganized into a getting-started guide in the README plus guides for each database, upgrading from 0.6 and troubleshooting.
+
 ## 0.7.0
 
 ### Minor Changes
