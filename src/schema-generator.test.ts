@@ -301,21 +301,54 @@ describe("field types (sqlite)", () => {
 		"Thing",
 	);
 
-	it("degrades Json to String with an explanatory comment", () => {
-		expect(block).toContain("j  String");
-		// The word survives in the explanatory note, but never in the type column.
-		expect(block).not.toMatch(/^\s+\w+\s+Json\b/m);
-		expect(block).toContain("SQLite has no native Json type");
+	it("keeps Json, a convenience type on SQLite too", () => {
+		expect(block).toContain("j  Json");
 	});
 
 	it("degrades scalar lists to String with an explanatory comment", () => {
 		expect(block).not.toContain("String[]");
 		expect(block).not.toContain("Int[]");
-		expect(block).toContain("SQLite has no scalar lists");
+		expect(block).toContain("sqlite has no scalar lists");
 	});
 
 	it("keeps optionality on a degraded list", () => {
 		expect(block).toContain("nl String?");
+	});
+});
+
+describe.each(["mysql", "mariadb"] as const)("field types (%s)", (provider) => {
+	const typed = {
+		thing: {
+			modelName: "thing",
+			fields: {
+				plain: { type: "string", required: false },
+				uniq: { type: "string", required: true, unique: true },
+				idx: { type: "string", required: true, index: true },
+				sorted: { type: "string", required: true, sortable: true },
+				defaulted: { type: "string", required: true, defaultValue: "member" },
+				pairA: { type: "string", required: true },
+				lit: { type: ["a", "b"], required: true },
+				j: { type: "json", required: true },
+				sl: { type: "string[]", required: true },
+			},
+			indexes: [{ fields: ["pairA", "idx"] }],
+		},
+	} satisfies BetterAuthDBSchema;
+	const block = modelBlock(generateContractPrisma({ tables: typed, provider }), "Thing");
+
+	it("stores an unindexed string as TEXT, which holds tokens longer than varchar(191)", () => {
+		expect(block).toMatch(/^\s+plain\s+String\(storage: text\)\?/m);
+	});
+
+	it("keeps String (varchar(191)) wherever MySQL needs an index or a literal default", () => {
+		for (const name of ["id", "uniq", "idx", "sorted", "defaulted", "pairA", "lit"]) {
+			expect(block).toMatch(new RegExp(`^\\s+${name}\\s+String(\\s|$)`, "m"));
+		}
+	});
+
+	it("keeps Json and stores scalar lists as TEXT", () => {
+		expect(block).toMatch(/^\s+j\s+Json/m);
+		expect(block).toMatch(/^\s+sl\s+String\(storage: text\)\s+\/\/ string\[\] — /m);
 	});
 });
 

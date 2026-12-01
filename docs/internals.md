@@ -113,7 +113,7 @@ If you write your own contract with a different default
 (`gen_random_uuid()`, for example), that default is used instead.
 `supportsUUIDs` only tells Better Auth not to generate the id itself.
 
-On SQLite, Better Auth keeps generating ids in application code.
+On SQLite, MySQL and MariaDB, Better Auth keeps generating ids in application code.
 
 ## Case-insensitive matching
 

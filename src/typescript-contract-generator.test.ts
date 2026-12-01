@@ -263,9 +263,37 @@ describe("field types", () => {
 			provider: "sqlite",
 		});
 		expect(code).toContain('from "@prisma/orm-sqlite/contract-builder"');
-		expect(code).toContain("j: field.column(type.String()), // json — SQLite");
-		expect(code).toContain("sl: field.column(type.String()), // string[] — SQLite");
+		expect(code).toContain("j: field.column(type.Json()),");
+		expect(code).toContain("sl: field.column(type.String()), // string[] — sqlite");
 	});
+
+	it.each(["mysql", "mariadb"] as const)(
+		"imports the %s builder and stores only unindexed strings as TEXT",
+		(provider) => {
+			const code = generateContractTypeScript({
+				tables: {
+					thing: {
+						modelName: "thing",
+						fields: {
+							plain: { type: "string", required: true },
+							uniq: { type: "string", required: true, unique: true },
+							pairA: { type: "string", required: true },
+							j: { type: "json", required: true },
+							sl: { type: "string[]", required: true },
+						},
+						indexes: [{ fields: ["pairA"] }],
+					},
+				},
+				provider,
+			});
+			expect(code).toContain(`from "@prisma/orm-${provider}/contract-builder"`);
+			expect(code).toContain('plain: field.column(type.String({ storage: "text" })),');
+			expect(code).toContain("uniq: field.column(type.String()).unique(),");
+			expect(code).toContain("pairA: field.column(type.String()),");
+			expect(code).toContain("j: field.column(type.Json()),");
+			expect(code).toContain('sl: field.column(type.String({ storage: "text" })), // string[]');
+		},
+	);
 
 	it("treats `required` as true unless explicitly false", () => {
 		const code = fieldsOf({
@@ -755,6 +783,10 @@ describe("the generated contract compiles and builds against the real builder", 
 			write("contract-number-id.ts", { useNumberId: true }),
 			write("contract-uuid.ts", { useUUID: true }),
 			write("contract-plural.ts", { usePlural: true }),
+			...(["sqlite", "mysql", "mariadb"] as const).flatMap((provider) => [
+				write(`contract-${provider}.ts`, { provider }),
+				write(`contract-${provider}-number-id.ts`, { provider, useNumberId: true }),
+			]),
 		];
 		execFileSync(
 			process.execPath,
@@ -776,6 +808,22 @@ describe("the generated contract compiles and builds against the real builder", 
 			{ stdio: "pipe", encoding: "utf8" },
 		);
 	}, 180_000);
+
+	it.each(["sqlite", "mysql", "mariadb"] as const)(
+		"builds a real %s contract when executed",
+		async (provider) => {
+			const path = write(`contract-run-${provider}.ts`, { provider });
+			const { contract } = (await import(/* @vite-ignore */ path)) as {
+				contract: { storage: { namespaces: Record<string, any> } };
+			};
+			const columns = contract.storage.namespaces.__unbound__.entries.table.session.columns;
+			// MySQL: an unindexed string is TEXT; a key or unique one stays varchar(191).
+			const isMysql = provider !== "sqlite";
+			expect(columns.ipAddress.codecId).toBe(isMysql ? "mysql/text@1" : "sqlite/text@1");
+			expect(columns.token.codecId).toBe(isMysql ? "sql/varchar@1" : "sqlite/text@1");
+		},
+		60_000,
+	);
 
 	it("builds a real contract when executed", async () => {
 		const path = write("contract-run.ts", {});
