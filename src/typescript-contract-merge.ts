@@ -186,11 +186,13 @@ function applyEdits(sourceText: string, edits: Edit[]): string {
  * `model(...)` call.
  */
 function findModelConst(
-	block: t.BlockStatement,
+	block: t.BlockStatement | t.Program,
 	name: string,
 ): t.VariableDeclaration | undefined {
-	for (const statement of block.body) {
-		if (statement.type !== "VariableDeclaration") continue;
+	for (const node of block.body) {
+		// A module-level model may be exported: `export const User = model(...)`.
+		const statement = node.type === "ExportNamedDeclaration" ? node.declaration : node;
+		if (statement?.type !== "VariableDeclaration") continue;
 		if (statement.declarations.length !== 1) continue;
 		const decl = statement.declarations[0]!;
 		if (decl.id.type !== "Identifier" || decl.id.name !== name) continue;
@@ -357,9 +359,11 @@ export async function mergeTypeScriptContract(opts: {
 	}
 
 	// 5. Every entry must trace back to a real `const <Name> = model(...)`
-	// declaration at the top level of the factory body.
+	// declaration at the top level of the factory body — or of the module,
+	// where a contract using `entities` (RLS policies, `rlsEnabled`) has to
+	// declare its models so the scaffold can reference them.
 	for (const name of entries.keys()) {
-		if (!findModelConst(block, name)) {
+		if (!findModelConst(block, name) && !findModelConst(file.program, name)) {
 			return fail(
 				`could not find a top-level "const ${name} = model(...)" declaration backing the "${name}" entry in the models map (unusual binding, destructuring, or re-export are not supported)`,
 			);

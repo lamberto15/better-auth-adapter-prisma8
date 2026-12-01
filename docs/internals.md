@@ -117,3 +117,41 @@ On SQLite, Better Auth keeps generating ids in application code.
 Case-insensitive filters use `ilike`, which the PostgreSQL adapter provides.
 On any other provider they fall back to `like`. LIKE wildcards in user input
 are escaped, including in each value of a case-insensitive `in` / `not_in`.
+
+## Row-level security
+
+Better Auth's tables can live in a contract that uses RLS, policies, roles,
+native enums, extensions, full-text indexes and many-to-many junctions on
+your own models; `generate` merges around them and the adapter never touches
+them (`src/coexistence.integration.test.ts`).
+
+Enabling RLS on Better Auth's own tables is different. Better Auth looks
+users up by email, creates them at sign-up and resolves sessions before any
+per-request context exists, so a policy such as
+`USING (id = current_setting('app.user_id', true))` hides every row from it.
+Connected as a role that RLS applies to (not the table owner, no
+`BYPASSRLS`):
+
+- `create` throws a `BetterAuthError`
+  (`[prisma8] create on model "user" failed: new row violates row-level security policy for table "user"`)
+  whose `cause` is the ORM's `SqlQueryError` with `sqlState: "42501"`.
+- `findOne` returns `null`, `findMany` returns `[]` and `count` returns `0`,
+  so sign-in fails as if the user didn't exist.
+- `update` returns `null` and `delete` resolves, but neither changes the row.
+- A join onto the table returns the parent with the joined model `null`.
+
+Only the insert fails loudly; everything else is silent. To fix it, do one
+of these:
+
+- Run Better Auth on its own `prisma8Adapter` client, connected as a role
+  that bypasses RLS (the table owner without `FORCE ROW LEVEL SECURITY`, or a
+  role with `BYPASSRLS`), and keep your RLS-scoped role for app queries.
+- Add a permissive policy for the role Better Auth connects as, for example
+  `CREATE POLICY better_auth_all ON "user" FOR ALL TO auth_role USING (true) WITH CHECK (true)`.
+  Permissive policies are OR-ed, so other roles stay restricted. A
+  `RESTRICTIVE` policy that applies to that role is AND-ed with every other
+  policy, so it has to exclude the auth role instead.
+
+Either way the role still needs ordinary `GRANT`s on the tables. Without
+them Postgres reports `permission denied` (also `42501`) for every operation,
+not just inserts.
