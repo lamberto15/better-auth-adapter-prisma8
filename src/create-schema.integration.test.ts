@@ -156,7 +156,7 @@ describe("createSchema (the CLI generate path)", () => {
 			{ advanced: { database: { generateId: "uuid" } } },
 		).createSchema!({}, join(dir, "uuid.prisma"));
 
-		expect(result.code).toContain("@default(uuid(7))");
+		expect(result.code).toContain("@onCreate(uuid(7))");
 		// Unlike `serial`, the id column stays `String`, so foreign keys need
 		// no matching override — this only holds because `supportsUUIDs` is
 		// declared `true` for postgresql (see `prisma8-adapter.ts`); wiring
@@ -241,7 +241,7 @@ describe("TypeScript-authored contracts (contract.ts)", () => {
 			[
 				'import { defineContract } from "@prisma/orm-postgres/contract-builder";',
 				"export const contract = defineContract({}, ({ field, model }) => {",
-				'  const UserFields = model("User", { fields: { id: field.text().id() } });',
+				'  const UserFields = model("User", { fields: { id: field.column(type.String()).id() } });',
 				'  const User = UserFields.sql({ table: "user" });',
 				"  return { models: { User } };",
 				"});",

@@ -112,3 +112,101 @@ jobs:
         env:
           LIVE_PG_URL: postgresql://postgres:postgres@localhost:5432/postgres
         run: pnpm exec vitest run src/official-adapter-suite.integration.test.ts
+
+  live-conformance-sqlite:
+    name: official conformance suite (live SQLite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/setup@a0881977cd8ea73b1ed212236c99ca10dcc80cf4 # v3.1.1
+        with:
+          runtime: node@22
+          require-lockfile: true
+          cache: true
+
+      # The same suite against a temporary SQLite file, through Node's
+      # built-in `node:sqlite` — no service container needed.
+      - name: Run live conformance suite
+        env:
+          LIVE_SQLITE: "1"
+        run: pnpm exec vitest run src/official-adapter-suite.integration.test.ts
+
+  live-conformance-mysql:
+    name: official conformance suite (live ${{ matrix.database }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - database: MySQL
+            image: mysql:8.4
+            health-cmd: mysqladmin ping -h 127.0.0.1
+            mysql-url: mysql://root@127.0.0.1:3306/ba
+          - database: MariaDB
+            image: mariadb:11
+            health-cmd: healthcheck.sh --connect --innodb_initialized
+            mariadb-url: mariadb://root@127.0.0.1:3306/ba
+    services:
+      db:
+        image: ${{ matrix.image }}
+        # Each image reads only its own variables.
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: ba
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
+          MARIADB_DATABASE: ba
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "${{ matrix.health-cmd }}"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/setup@a0881977cd8ea73b1ed212236c99ca10dcc80cf4 # v3.1.1
+        with:
+          runtime: node@22
+          require-lockfile: true
+          cache: true
+
+      # One of the two URLs is set per matrix entry; the suite skips a target
+      # whose variable is empty.
+      - name: Run live conformance suite
+        env:
+          LIVE_MYSQL_URL: ${{ matrix.mysql-url }}
+          LIVE_MARIADB_URL: ${{ matrix.mariadb-url }}
+        run: pnpm exec vitest run src/official-adapter-suite.integration.test.ts
+
+  live-conformance-mongo:
+    name: official conformance suite (live MongoDB)
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:8
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+          --ulimit nofile=64000:64000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/setup@a0881977cd8ea73b1ed212236c99ca10dcc80cf4 # v3.1.1
+        with:
+          runtime: node@22
+          require-lockfile: true
+          cache: true
+
+      # The same official suite against a real MongoDB through
+      # @prisma/orm-mongo. A standalone server is enough: Prisma 8's Mongo
+      # client has no transactions, so no replica set is needed.
+      - name: Run live MongoDB conformance suite
+        env:
+          LIVE_MONGO_URL: mongodb://localhost:27017/ba
+        run: pnpm exec vitest run src/official-adapter-suite.mongo.integration.test.ts

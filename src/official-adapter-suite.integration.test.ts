@@ -2,9 +2,8 @@ import { afterAll, describe, it } from "vitest";
 
 /**
  * Runs Better Auth's own official adapter conformance suite
- * (`@better-auth/test-utils/adapter`) against a *real* Postgres database via
- * the real `@prisma/orm-postgres` runtime — no mocks, no fakes anywhere in
- * this file. This is what caught the `updateCount`/`deleteCount` bug: the
+ * (`@better-auth/test-utils/adapter`) against a *real* database via the real
+ * `@prisma/orm-<target>` runtime — no mocks, no fakes anywhere in this file. This is what caught the `updateCount`/`deleteCount` bug: the
  * real package spells them `updateAndCount`/`deleteAndCount`, which Prisma's
  * own docs get wrong for this package version.
  *
@@ -15,43 +14,65 @@ import { afterAll, describe, it } from "vitest";
  * field, a renamed column or model, serial vs. string ids) are exercised for
  * real instead of being skipped.
  *
- * Opt-in: set `LIVE_PG_URL` to a real Postgres connection string to run it.
- * Skipped (not failed) otherwise, so `pnpm test` stays green without one.
+ * Opt-in, one database per variable: `LIVE_PG_URL` (Postgres),
+ * `LIVE_SQLITE=1` (a temporary SQLite file), `LIVE_MYSQL_URL` (MySQL 8.4+)
+ * and `LIVE_MARIADB_URL` (MariaDB 10.11+). Skipped (not failed) when none is
+ * set, so `pnpm test` stays green without a database.
  *
  * Use a *local* database. The suite issues on the order of ten thousand
  * sequential round trips: ~80s against localhost, but several hours against a
  * hosted database across a ~270ms round trip — which looks exactly like a
  * hang. That is a property of the suite, not of the adapter.
  */
-const DIRECT_URL = process.env["LIVE_PG_URL"];
+type Provider = "postgresql" | "sqlite" | "mysql" | "mariadb";
 
-describe.skipIf(!DIRECT_URL)(
-	"OFFICIAL @better-auth/test-utils adapter conformance suite, against LIVE Postgres",
+const LIVE_TARGETS: Array<{ provider: Provider; url: string | undefined }> = [
+	{ provider: "postgresql", url: process.env["LIVE_PG_URL"] },
+	{
+		provider: "sqlite",
+		url: process.env["LIVE_SQLITE"]
+			? (await import("node:path")).join(
+					(await import("node:os")).tmpdir(),
+					`prisma8-live-${process.pid}.db`,
+				)
+			: undefined,
+	},
+	{ provider: "mysql", url: process.env["LIVE_MYSQL_URL"] },
+	{ provider: "mariadb", url: process.env["LIVE_MARIADB_URL"] },
+];
+const enabledTargets = LIVE_TARGETS.filter((target) => target.url);
+
+describe.skipIf(enabledTargets.length === 0)(
+	"OFFICIAL @better-auth/test-utils adapter conformance suite, against a LIVE database",
 	() => {
-		it("placeholder — the real suite is registered at module scope below when LIVE_PG_URL is set", () => {
+		it("placeholder — the real suite is registered at module scope below when a LIVE_* variable is set", () => {
 			// Intentionally empty. `@better-auth/test-utils`'s `execute()` needs
 			// to call vitest's own `describe(...)` at module scope (not nested
 			// inside a test), so the real suite is registered further down,
-			// guarded by the same `DIRECT_URL` check. This block exists only so
+			// once per enabled target. This block exists only so
 			// vitest has something to report when the live suite is skipped.
 		});
 	},
 );
 
-if (DIRECT_URL) {
-	await runLiveSuite(DIRECT_URL);
+for (const { provider, url } of enabledTargets) {
+	await runLiveSuite(provider, url!);
 }
 
-async function runLiveSuite(url: string) {
-	// Prisma 8 rc's `field.dateTime()` codec requires the TC39 Temporal
+async function runLiveSuite(provider: Provider, url: string) {
+	const isMysql = provider === "mysql" || provider === "mariadb";
+	/** Identifier quoting: backticks on MySQL/MariaDB, double quotes elsewhere. */
+	const q = (name: string) => (isMysql ? `\`${name}\`` : `"${name}"`);
+	// Prisma 8 rc's `field.column(type.DateTime())` codec requires the TC39 Temporal
 	// global, which no current Node.js version ships natively. Any real app
 	// on this rc needs a polyfill; the adapter can't work around it.
 	const { Temporal } = await import("@js-temporal/polyfill");
 	(globalThis as any).Temporal ??= Temporal;
 
 	const { Client } = await import("pg");
-	const { defineContract } = await import("@prisma/orm-postgres/contract-builder");
-	const { default: postgres } = await import("@prisma/orm-postgres/runtime");
+	const facade = provider === "postgresql" ? "postgres" : provider;
+	const { defineContract } = await import(`@prisma/orm-${facade}/contract-builder`);
+	const { default: createClient } = await import(`@prisma/orm-${facade}/runtime`);
 	const {
 		testAdapter,
 		normalTestSuite,
@@ -77,7 +98,7 @@ async function runLiveSuite(url: string) {
 	 * adapter now declares `supportsUUIDs: true` on PostgreSQL (matching
 	 * Kysely, Drizzle, and Prisma classic's own adapters), so
 	 * `uuidTestSuite` omits the id from every insert too — expecting
-	 * `field.id.uuidv7String()` (see `buildContract` below) to generate it
+	 * `field.column(type.UuidString()).id().onCreate(gen.uuid(7))` (see `buildContract` below) to generate it
 	 * client-side, in the ORM runtime, before the insert reaches the
 	 * database. A contract with no id preset at all fails the same way
 	 * `serial` mode did before it got its own `IdMode`.
@@ -87,7 +108,8 @@ async function runLiveSuite(url: string) {
 	const idModeFor = (options: any): IdMode => {
 		const generateId = options?.advanced?.database?.generateId;
 		if (generateId === "serial") return "serial";
-		if (generateId === "uuid") return "uuid";
+		// `supportsUUIDs` is Postgres-only: elsewhere Better Auth mints the uuid.
+		if (generateId === "uuid" && provider === "postgresql") return "uuid";
 		return "text";
 	};
 
@@ -96,17 +118,31 @@ async function runLiveSuite(url: string) {
 	 * ids for some `forceAllowId` cases, and `BY DEFAULT` accepts both a
 	 * supplied value and an omitted one.
 	 *
-	 * `uuid` mode needs no SQL-level default at all: `field.id.uuidv7String()`
+	 * `uuid` mode needs no SQL-level default at all: `field.column(type.UuidString()).id().onCreate(gen.uuid(7))`
 	 * (see `buildContract` below) generates the id *client-side*, in the ORM
 	 * runtime, before the insert — the same mechanism `createdAt`'s
 	 * `instantNow` generator uses. A plain `TEXT` column, matching how
 	 * Better Auth types every foreign key, is enough.
 	 */
 	const idColumnSql = (mode: IdMode) => {
-		if (mode === "serial") return "INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY";
-		return "TEXT PRIMARY KEY";
+		if (mode === "serial") {
+			if (provider === "sqlite") return "INTEGER PRIMARY KEY";
+			if (isMysql) return "INT AUTO_INCREMENT PRIMARY KEY";
+			return "INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY";
+		}
+		return `${isMysql ? "VARCHAR(191)" : "TEXT"} PRIMARY KEY`;
 	};
-	const fkColumnSql = (mode: IdMode) => (mode === "serial" ? "INTEGER" : "TEXT");
+	const fkColumnSql = (mode: IdMode) =>
+		mode === "serial" ? "INTEGER" : isMysql ? "VARCHAR(191)" : "TEXT";
+
+	/**
+	 * MySQL cannot index unbounded `TEXT`, so — like Better Auth's own MySQL
+	 * migrations and this package's generators — a string column that is
+	 * unique, indexed, a foreign key or sortable is a `VARCHAR(191)` (Prisma's
+	 * default `String`), and every other string is `TEXT`.
+	 */
+	const needsBoundedString = (field: any, indexed: boolean) =>
+		indexed || !!(field.unique || field.index || field.references || field.sortable);
 
 	/** PascalCase, matching the adapter's own `toContractModelName`. */
 	const pascal = (name: string) =>
@@ -121,24 +157,26 @@ async function runLiveSuite(url: string) {
 	 */
 	const columnOf = (key: string, field: any): string => field.fieldName ?? key;
 
-	const sqlTypeFor = (field: any): string => {
+	const sqlTypeFor = (field: any, indexed = false): string => {
 		// `Array<LiteralString>` — a string-literal union, stored as text.
-		if (Array.isArray(field.type)) return "TEXT";
+		if (Array.isArray(field.type) || field.type === "string") {
+			return isMysql && needsBoundedString(field, indexed) ? "VARCHAR(191)" : "TEXT";
+		}
+		const sqlite = provider === "sqlite";
 		switch (field.type) {
-			case "string":
-				return "TEXT";
 			case "number":
 				return field.bigint ? "BIGINT" : "INTEGER";
 			case "boolean":
-				return "BOOLEAN";
+				return sqlite ? "INTEGER" : isMysql ? "TINYINT(1)" : "BOOLEAN";
 			case "date":
-				return "TIMESTAMPTZ";
+				return sqlite ? "TEXT" : isMysql ? "DATETIME(3)" : "TIMESTAMPTZ";
 			case "json":
-				return "JSONB";
+				return sqlite ? "TEXT" : isMysql ? "JSON" : "JSONB";
+			// No scalar lists outside Postgres: Better Auth serializes them.
 			case "string[]":
-				return "TEXT[]";
+				return provider === "postgresql" ? "TEXT[]" : "TEXT";
 			case "number[]":
-				return "INTEGER[]";
+				return provider === "postgresql" ? "INTEGER[]" : "TEXT";
 			default:
 				throw new Error(`Unsupported Better Auth field type: ${String(field.type)}`);
 		}
@@ -193,12 +231,16 @@ async function runLiveSuite(url: string) {
 	 * that resets options for every test that follows.
 	 *
 	 * Foreign keys are added in a second pass so table creation order never
-	 * matters.
+	 * matters — except on SQLite, which cannot add one to an existing table
+	 * but also does not check the referenced table exists at `CREATE` time,
+	 * so they go inline there. Returned as separate statements, since MySQL
+	 * runs one per call. Postgres drops its tables here; SQLite starts from a
+	 * fresh file and MySQL drops in `resetMysql`.
 	 */
-	const ddlFor = (tables: Record<string, any>, mode: IdMode): string => {
+	const ddlFor = (tables: Record<string, any>, mode: IdMode): string[] => {
 		const referencedColumnSql = (references: any, idMode: IdMode): string => {
 			const attribute = referencedAttribute(tables, references);
-			return attribute ? sqlTypeFor(attribute) : fkColumnSql(idMode);
+			return attribute ? sqlTypeFor(attribute, true) : fkColumnSql(idMode);
 		};
 
 		const drops: string[] = [];
@@ -206,9 +248,13 @@ async function runLiveSuite(url: string) {
 		const alters: string[] = [];
 
 		for (const table of Object.values(tables)) {
-			drops.push(`DROP TABLE IF EXISTS "${table.modelName}" CASCADE;`);
+			if (provider === "postgresql") drops.push(`DROP TABLE IF EXISTS "${table.modelName}" CASCADE`);
+			const inCompositeIndex = new Set<string>(
+				(table.indexes ?? []).flatMap((index: any) => index.fields as string[]),
+			);
 
-			const columns: string[] = [`  "id" ${idColumnSql(mode)}`];
+			const columns: string[] = [`  ${q("id")} ${idColumnSql(mode)}`];
+			const inlineForeignKeys: string[] = [];
 			for (const [key, field] of Object.entries<any>(table.fields)) {
 				const column = columnOf(key, field);
 				// A foreign key column has to match the column it points at —
@@ -220,10 +266,10 @@ async function runLiveSuite(url: string) {
 				// types".
 				const type = field.references
 					? referencedColumnSql(field.references, mode)
-					: sqlTypeFor(field);
+					: sqlTypeFor(field, inCompositeIndex.has(key));
 				const nullability = field.required ? " NOT NULL" : "";
 				const unique = field.unique ? " UNIQUE" : "";
-				columns.push(`  "${column}" ${type}${nullability}${unique}`);
+				columns.push(`  ${q(column)} ${type}${nullability}${unique}`);
 
 				if (field.references) {
 					const target = tables[field.references.model];
@@ -235,70 +281,80 @@ async function runLiveSuite(url: string) {
 									field.references.field,
 									target.fields[field.references.field] ?? {},
 								);
-					alters.push(
-						`ALTER TABLE "${table.modelName}" ADD FOREIGN KEY ("${column}") ` +
-							`REFERENCES "${targetTable}"("${targetColumn}")${onDeleteSql(field.references.onDelete)};`,
-					);
+					const foreignKey =
+						`FOREIGN KEY (${q(column)}) ` +
+						`REFERENCES ${q(targetTable)}(${q(targetColumn)})${onDeleteSql(field.references.onDelete)}`;
+					if (provider === "sqlite") inlineForeignKeys.push(`  ${foreignKey}`);
+					else alters.push(`ALTER TABLE ${q(table.modelName)} ADD ${foreignKey}`);
 				}
 				if (field.index) {
 					alters.push(
-						`CREATE INDEX ON "${table.modelName}" ("${column}");`,
+						`CREATE INDEX ${q(`ix_${table.modelName}_${column}`)} ON ${q(table.modelName)} (${q(column)})`,
 					);
 				}
 			}
 
-			creates.push(`CREATE TABLE "${table.modelName}" (\n${columns.join(",\n")}\n);`);
+			creates.push(
+				`CREATE TABLE ${q(table.modelName)} (\n${[...columns, ...inlineForeignKeys].join(",\n")}\n)`,
+			);
 
-			for (const index of table.indexes ?? []) {
+			for (const [n, index] of (table.indexes ?? []).entries()) {
 				const columnList = (index.fields as string[])
-					.map((f) => `"${columnOf(f, table.fields[f] ?? {})}"`)
+					.map((f) => q(columnOf(f, table.fields[f] ?? {})))
 					.join(", ");
+				const name = q(`ix_${table.modelName}_${n}`);
 				alters.push(
-					index.unique
-						? `ALTER TABLE "${table.modelName}" ADD UNIQUE (${columnList});`
-						: `CREATE INDEX ON "${table.modelName}" (${columnList});`,
+					`CREATE ${index.unique ? "UNIQUE " : ""}INDEX ${name} ON ${q(table.modelName)} (${columnList})`,
 				);
 			}
 		}
 
 		// Drops run in reverse declaration order so a dependent table goes
 		// before the one it points at; `CASCADE` covers the rest.
-		return [...drops.reverse(), ...creates, ...alters].join("\n");
+		return [...drops.reverse(), ...creates, ...alters];
 	};
 
 	/** The matching Prisma Next contract for the same resolved schema. */
 	const buildContract = (tables: Record<string, any>, mode: IdMode) =>
-		defineContract({}, ({ field, model }) => {
+		defineContract({}, ({ field, model, type, gen, rel }: any) => {
 			const idField = () => {
-				if (mode === "serial") return field.int().id();
-				if (mode === "uuid") return field.id.uuidv7String();
-				return field.text().id();
+				// The generators' spelling. MySQL has no `RETURNING`, so the ORM
+				// reads a created row back by its key — and needs to know the
+				// database mints it.
+				if (mode === "serial") return field.column(type.Int()).id().defaultSql("autoincrement()");
+				if (mode === "uuid") return field.column(type.UuidString()).id().onCreate(gen.uuid(7));
+				return field.column(type.String()).id();
 			};
-			const fkField = () => (mode === "serial" ? field.int() : field.text());
+			const fkField = () => (mode === "serial" ? field.column(type.Int()) : field.column(type.String()));
+			// Matches the DDL: MySQL's `String` is a `varchar(191)`, `TEXT` is `storage: "text"`.
+			const textField = () =>
+				field.column(isMysql ? type.String({ storage: "text" }) : type.String());
 
-			const scalarFor = (attribute: any): any => {
+			const scalarFor = (attribute: any, indexed = false): any => {
 				if (attribute.references) {
 					// Same rule as the DDL: mirror the referenced column's type,
 					// which is the id type only when the reference targets `id`.
 					const target = referencedAttribute(tables, attribute.references);
-					return target ? scalarFor(target) : fkField();
+					return target ? scalarFor(target, true) : fkField();
 				}
-				if (Array.isArray(attribute.type)) return field.text();
+				if (Array.isArray(attribute.type) || attribute.type === "string") {
+					return isMysql && !needsBoundedString(attribute, indexed)
+						? textField()
+						: field.column(type.String());
+				}
 				switch (attribute.type) {
-					case "string":
-						return field.text();
 					case "number":
-						return attribute.bigint ? field.bigint() : field.int();
+						return attribute.bigint ? field.column(type.BigInt()) : field.column(type.Int());
 					case "boolean":
-						return field.boolean();
+						return field.column(type.Boolean());
 					case "date":
-						return field.dateTime();
+						return field.column(type.DateTime());
 					case "json":
-						return field.json();
+						return field.column(provider === "postgresql" ? type.Jsonb() : type.Json());
 					case "string[]":
-						return field.text().many();
+						return provider === "postgresql" ? field.column(type.String()).many() : textField();
 					case "number[]":
-						return field.int().many();
+						return provider === "postgresql" ? field.column(type.Int()).many() : textField();
 					default:
 						throw new Error(
 							`Unsupported Better Auth field type: ${String(attribute.type)}`,
@@ -309,8 +365,11 @@ async function runLiveSuite(url: string) {
 			const models: Record<string, any> = {};
 			for (const table of Object.values<any>(tables)) {
 				const fields: Record<string, any> = { id: idField() };
+				const inCompositeIndex = new Set<string>(
+					(table.indexes ?? []).flatMap((index: any) => index.fields as string[]),
+				);
 				for (const [key, attribute] of Object.entries<any>(table.fields)) {
-					let builder = scalarFor(attribute);
+					let builder = scalarFor(attribute, inCompositeIndex.has(key));
 					if (attribute.unique) builder = builder.unique();
 					if (!attribute.required) builder = builder.optional();
 					fields[columnOf(key, attribute)] = builder;
@@ -319,15 +378,40 @@ async function runLiveSuite(url: string) {
 				models[name] = model(name, { fields }).sql({ table: table.modelName });
 			}
 
-			// No `rel.*` declarations: Better Auth's factory resolves joins
-			// itself with follow-up queries (`handleFallbackJoin`) unless
-			// `advanced.database.joins` is on, and this adapter does not
-			// implement native joins — so the ORM's own relation graph is
-			// never consulted.
+			// Both sides of every reference, so the joins suite runs through
+			// the adapter's `.include(...)` path; it matches relations by
+			// columns, so the names only need to be unique. A back-relation
+			// keys on the parent's `id`, so a join on a reference to another
+			// column (the renamed-`email` join test) stays on the batched
+			// fallback, which keeps that path covered live too.
+			const relations: Record<string, Record<string, any>> = {};
+			for (const table of Object.values<any>(tables)) {
+				const child = pascal(table.modelName);
+				for (const [key, attribute] of Object.entries<any>(table.fields)) {
+					const target = tables[attribute.references?.model];
+					if (!target) continue;
+					const parent = pascal(target.modelName);
+					const column = columnOf(key, attribute);
+					const targetColumn =
+						attribute.references.field === "id"
+							? "id"
+							: columnOf(attribute.references.field, target.fields[attribute.references.field] ?? {});
+					(relations[child] ??= {})[`rel_${column}`] = rel.belongsTo(models[parent], {
+						from: column,
+						to: targetColumn,
+					});
+					(relations[parent] ??= {})[`rel_${child}_${column}`] = attribute.unique
+						? rel.hasOne(models[child], { by: column })
+						: rel.hasMany(models[child], { by: column });
+				}
+			}
+			for (const [name, declared] of Object.entries(relations)) {
+				models[name] = models[name].relations(declared);
+			}
 			return { models };
 		});
 
-	const pgClient = new Client({ connectionString: url });
+	const pgClient = provider === "postgresql" ? new Client({ connectionString: url }) : null;
 
 	/** The connection string with any password replaced, safe to print. */
 	const redact = (connectionString: string) => {
@@ -353,7 +437,7 @@ async function runLiveSuite(url: string) {
 	 * statements, so a hosted database an ocean away turns an 80-second run
 	 * into a multi-hour one that is indistinguishable from a hang.
 	 */
-	async function preflight() {
+	async function preflight(pgClient: InstanceType<typeof Client>) {
 		try {
 			await pgClient.connect();
 		} catch (error) {
@@ -382,11 +466,14 @@ async function runLiveSuite(url: string) {
 		}
 	}
 
-	await preflight();
+	if (pgClient) await preflight(pgClient);
 
-	const makeDb = (tables: Record<string, any>, mode: IdMode) =>
-		postgres({
-			contract: buildContract(tables, mode),
+	const makeDb = (tables: Record<string, any>, mode: IdMode): any => {
+		const contract = buildContract(tables, mode);
+		if (provider === "sqlite") return createClient({ contract, path: url });
+		if (isMysql) return createClient({ contract, url });
+		return createClient({
+			contract,
 			url,
 			// The suite runs thousands of ops; a short default idle timeout
 			// otherwise culls the pooled connection mid-run, surfacing as
@@ -400,8 +487,9 @@ async function runLiveSuite(url: string) {
 				connectionTimeoutMillis: 30_000,
 			},
 		});
+	};
 
-	let activeDb: ReturnType<typeof makeDb> | null = null;
+	let activeDb: any = null;
 
 	// Rebuilding the client and the tables on every call is wasteful when the
 	// schema did not actually change, so the resolved shape is fingerprinted
@@ -447,29 +535,64 @@ async function runLiveSuite(url: string) {
 		const previous = activeDb;
 		activeDb = makeDb(tables, mode);
 		activeFingerprint = fingerprint;
-		if (previous) await previous.runtime().close();
+		if (previous) await previous.close();
+	};
+
+	/** One DDL statement through the ORM client's raw lane (MySQL has no separate driver here). */
+	const execRaw = (runner: any, statement: string) =>
+		runner.execute(
+			runner.raw
+				.sql(Object.assign([statement], { raw: [statement] }) as unknown as TemplateStringsArray)
+				.affectedCount()
+				.build(),
+		);
+	/** Every table a MySQL migration ever created, so a renamed model's old table is dropped too. */
+	const mysqlTables = new Set<string>();
+
+	const migrate = async (tables: Record<string, any>, mode: IdMode) => {
+		const statements = ddlFor(tables, mode);
+		if (pgClient) {
+			try {
+				await pgClient.connect();
+			} catch {
+				// already connected — the harness migrates once per test group
+			}
+			await pgClient.query(statements.join(";\n"));
+		} else if (provider === "sqlite") {
+			// A fresh file: SQLite cannot drop a table other tables still reference.
+			await activeDb?.close();
+			activeDb = null;
+			activeFingerprint = null;
+			const { rmSync } = await import("node:fs");
+			for (const suffix of ["", "-wal", "-shm"]) rmSync(url + suffix, { force: true });
+			const { DatabaseSync } = await import("node:sqlite");
+			const database = new DatabaseSync(url);
+			database.exec(statements.join(";\n"));
+			database.close();
+		} else {
+			await syncClient(tables, mode);
+			for (const table of Object.values<any>(tables)) mysqlTables.add(table.modelName);
+			// One connection, so `FOREIGN_KEY_CHECKS` covers every drop.
+			await activeDb.transaction(async (tx: any) => {
+				await execRaw(tx, "SET FOREIGN_KEY_CHECKS = 0");
+				for (const table of mysqlTables) await execRaw(tx, `DROP TABLE IF EXISTS ${q(table)}`);
+				for (const statement of statements) await execRaw(tx, statement);
+				await execRaw(tx, "SET FOREIGN_KEY_CHECKS = 1");
+			});
+		}
+		await syncClient(tables, mode);
 	};
 
 	const { execute } = await testAdapter({
 		adapter: async (options: any) => {
 			await syncClient(getAuthTables(options), idModeFor(options));
 			return (resolved: any) =>
-				prisma8Adapter(activeDb as any, {
-					provider: "postgresql",
+				prisma8Adapter(activeDb, {
+					provider,
 					transaction: true,
 				})(resolved) as any;
 		},
-		runMigrations: async (options: any) => {
-			const tables = getAuthTables(options);
-			const mode = idModeFor(options);
-			try {
-				await pgClient.connect();
-			} catch {
-				// already connected — the harness migrates once per test group
-			}
-			await pgClient.query(ddlFor(tables, mode));
-			await syncClient(tables, mode);
-		},
+		runMigrations: (options: any) => migrate(getAuthTables(options), idModeFor(options)),
 		// Every suite the package exports, with nothing disabled.
 		tests: [
 			normalTestSuite(),
@@ -483,8 +606,12 @@ async function runLiveSuite(url: string) {
 	});
 
 	afterAll(async () => {
-		await pgClient.end();
-		await activeDb?.runtime().close();
+		await pgClient?.end();
+		await activeDb?.close();
+		if (provider === "sqlite") {
+			const { rmSync } = await import("node:fs");
+			for (const suffix of ["", "-wal", "-shm"]) rmSync(url + suffix, { force: true });
+		}
 	});
 
 	execute();

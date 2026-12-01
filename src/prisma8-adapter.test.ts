@@ -123,7 +123,11 @@ function makeCollection(
 				const next =
 					typeof predicateOrObject === "function"
 						? (row: Record<string, unknown>) =>
-								Boolean(predicateOrObject(makeFieldProxy(row, options.opLog)))
+								Boolean(
+									predicateOrObject(makeFieldProxy(row, options.opLog), {
+										fns: { raw: makeRawSql(options.opLog) },
+									}),
+								)
 						: (row: Record<string, unknown>) =>
 								Object.entries(predicateOrObject).every(([k, v]) => row[k] === v);
 				const previous = state.predicate;
@@ -273,6 +277,21 @@ function makeFieldProxy(row: Record<string, unknown>, opLog?: string[]) {
 	);
 }
 
+/**
+ * A stand-in for the where callback's `fns.raw`: logs the SQL (each
+ * interpolation as `?`) and its string operands as `sql:<text>:<values>`,
+ * and matches every row — tests assert on the SQL, not on the rows.
+ */
+function makeRawSql(opLog?: string[]) {
+	return (strings: TemplateStringsArray, ...values: unknown[]) => ({
+		returns: () => {
+			const operands = values.filter((v) => typeof v === "string");
+			opLog?.push(`sql:${strings.join("?")}:${JSON.stringify(operands)}`);
+			return true;
+		},
+	});
+}
+
 function likeToRegExp(pattern: string, insensitive: boolean): RegExp {
 	// Walk the pattern char-by-char: a backslash escapes the next character
 	// as a literal (matching the adapter's own `\`-escaping in
@@ -363,10 +382,23 @@ const createTestAdapter = (
 	options: BetterAuthOptions = {},
 ) => prisma8Adapter(makeDb(collections), { provider: "postgresql" })(options);
 
+/** A flat client — SQLite, MySQL and MariaDB put models directly on `db.orm`. */
+const createFlatAdapter = (
+	provider: "sqlite" | "mysql" | "mariadb",
+	collections: Record<string, ReturnType<typeof makeCollection>>,
+	options: BetterAuthOptions = {},
+	contract?: unknown,
+) => {
+	const orm = Object.fromEntries(
+		Object.entries(collections).map(([name, { collection }]) => [name, collection]),
+	);
+	const db = { orm, contract, transaction: <T>(cb: (tx: { orm: unknown }) => Promise<T>) => cb({ orm }) };
+	return prisma8Adapter(db, { provider })(options);
+};
 const createSqliteAdapter = (
 	collections: Record<string, ReturnType<typeof makeCollection>>,
 	options: BetterAuthOptions = {},
-) => prisma8Adapter(makeDb(collections), { provider: "sqlite" })(options);
+) => createFlatAdapter("sqlite", collections, options);
 
 // `incrementOne` mutates numeric counters; declare the fields it touches as
 // additional fields on `verification` (mirroring the equivalent v7 test
@@ -970,19 +1002,74 @@ describe("prisma8-adapter", () => {
 			expect(result.map((r: any) => r.id)).toEqual(["1"]);
 		});
 
-		it("falls back to LIKE for insensitive matching on sqlite, which has no ILIKE", async () => {
+		it("uses LIKE with an explicit ESCAPE for insensitive matching on sqlite, which has no ILIKE", async () => {
 			const opLog: string[] = [];
 			const user = makeCollection([{ id: "1", email: "Test@Example.com" }], { opLog });
 			const adapter = createSqliteAdapter({ User: user });
 
 			await adapter.findMany({
 				model: "user",
-				where: [{ field: "email", value: "test@example.com", mode: "insensitive" }],
+				where: [{ field: "email", value: "test_1@example.com", mode: "insensitive" }],
 				limit: 100,
 			});
 
-			expect(opLog).toContain('email.like:"test@example.com"');
+			// SQLite's LIKE has no default escape character.
+			expect(opLog).toContain(`sql:? LIKE ? ESCAPE '\\':["test\\\\_1@example.com"]`);
 			expect(opLog.some((op) => op.startsWith("email.ilike"))).toBe(false);
+		});
+
+		it("matches contains case-sensitively on sqlite with a GLOB, escaping its wildcards", async () => {
+			const opLog: string[] = [];
+			const user = makeCollection([{ id: "1", name: "a*b" }], { opLog });
+			const adapter = createSqliteAdapter({ User: user });
+
+			await adapter.findMany({
+				model: "user",
+				where: [{ field: "name", value: "*?[", operator: "contains" }],
+				limit: 100,
+			});
+
+			// SQLite's LIKE ignores ASCII case, so it cannot do a sensitive match.
+			expect(opLog).toContain('sql:? GLOB ?:["*[*][?][[]*"]');
+		});
+
+		it.each(["mysql", "mariadb"] as const)(
+			"compares strings byte for byte on %s, whose default collations ignore case",
+			async (provider) => {
+				const opLog: string[] = [];
+				const user = makeCollection([{ id: "1", email: "a@x.io" }], { opLog });
+				const adapter = createFlatAdapter(provider, { User: user });
+
+				await adapter.findMany({
+					model: "user",
+					where: [
+						{ field: "email", value: "a@x.io" },
+						{ field: "name", value: "Ada", operator: "starts_with" },
+						{ field: "id", value: ["1", "2"], operator: "not_in" },
+					],
+					limit: 100,
+				});
+
+				// `=` stays so the index is still used.
+				expect(opLog).toContain('email.eq:"a@x.io"');
+				expect(opLog).toContain('sql:CAST(? AS BINARY) = CAST(? AS BINARY):["a@x.io"]');
+				expect(opLog).toContain('sql:CAST(? AS BINARY) LIKE CAST(? AS BINARY):["Ada%"]');
+				expect(opLog).toContain('sql:CAST(? AS BINARY) = CAST(? AS BINARY):["2"]');
+			},
+		);
+
+		it("lowers both sides for insensitive matching on mysql, whatever the collation", async () => {
+			const opLog: string[] = [];
+			const user = makeCollection([{ id: "1", email: "A@x.io" }], { opLog });
+			const adapter = createFlatAdapter("mysql", { User: user });
+
+			await adapter.findMany({
+				model: "user",
+				where: [{ field: "email", value: "a%", operator: "contains", mode: "insensitive" }],
+				limit: 100,
+			});
+
+			expect(opLog).toContain('sql:LOWER(?) LIKE LOWER(?):["%a\\\\%%"]');
 		});
 
 		it("matches case-insensitively for 'in', which has no ILIKE-membership primitive", async () => {
@@ -1582,6 +1669,15 @@ describe("v0.1.0 regressions", () => {
 			const adapter = createSqliteAdapter({});
 			expect(adapter.options?.adapterConfig.supportsUUIDs).toBe(false);
 		});
+
+		it.each(["postgresql", "sqlite", "mysql", "mariadb"] as const)(
+			"declares supportsJSON on %s, whose Json codec takes the parsed value",
+			(provider) => {
+				const adapter =
+					provider === "postgresql" ? createTestAdapter({}) : createFlatAdapter(provider, {});
+				expect(adapter.options?.adapterConfig.supportsJSON).toBe(true);
+			},
+		);
 	});
 
 	describe("array support", () => {
@@ -1605,9 +1701,11 @@ describe("v0.1.0 regressions", () => {
 			);
 		});
 
-		it("lets the factory serialize arrays on sqlite, which has no array column", async () => {
+		it.each(["sqlite", "mysql", "mariadb"] as const)(
+			"lets the factory serialize arrays on %s, which has no array column",
+			async (provider) => {
 			const user = makeCollection([]);
-			const adapter = createSqliteAdapter({ User: user }, {
+			const adapter = createFlatAdapter(provider, { User: user }, {
 				user: { additionalFields: { tags: { type: "string[]", required: false } } },
 			});
 
@@ -1620,6 +1718,51 @@ describe("v0.1.0 regressions", () => {
 			expect(user.spies.create).toHaveBeenCalledWith(
 				expect.objectContaining({ tags: '["a","b"]' }),
 			);
+		});
+	});
+
+	describe("flat targets (sqlite, mysql, mariadb)", () => {
+		it("addresses models directly on db.orm and ignores 'schema'", async () => {
+			const user = makeCollection([{ id: "1", email: "a@x.io" }]);
+			const orm = { User: user.collection };
+			const adapter = prisma8Adapter({ orm }, { provider: "mariadb", schema: "public" })({});
+
+			const row = await adapter.findOne({ model: "user", where: [{ field: "id", value: "1" }] });
+
+			expect(row).toMatchObject({ id: "1" });
+		});
+
+		it("sends a Temporal.Instant only to a Temporal datetime codec", async () => {
+			const user = makeCollection([]);
+			const contract = {
+				domain: {
+					namespaces: {
+						__unbound__: {
+							models: {
+								User: {
+									fields: {
+										createdAt: { type: { codecId: "sqlite/datetime-temporal@1" } },
+										updatedAt: { type: { codecId: "sqlite/datetime@1" } },
+									},
+								},
+							},
+						},
+					},
+				},
+			};
+			const adapter = createFlatAdapter("sqlite", { User: user }, {}, contract);
+			const now = new Date();
+
+			await adapter.create({
+				model: "user",
+				data: { id: "1", name: "ada", email: "a@x.io", createdAt: now, updatedAt: now },
+				forceAllowId: true,
+			});
+
+			const sent = user.spies.create.mock.calls[0]![0];
+			expect(sent.createdAt).not.toBeInstanceOf(Date);
+			expect(sent.createdAt.epochMilliseconds).toBe(now.getTime());
+			expect(sent.updatedAt).toBeInstanceOf(Date);
 		});
 	});
 
@@ -1785,6 +1928,135 @@ describe("v0.1.0 regressions", () => {
 
 			expect(result).toBeNull();
 			expect(sessionWhereSpy).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("joins through contract relations (.include)", () => {
+		const joinsEnabled: BetterAuthOptions = { advanced: { database: { joins: true } } };
+		const relation = (model: string, cardinality: string, local: string, target: string) => ({
+			to: { namespace: "public", model },
+			cardinality,
+			on: { localFields: [local], targetFields: [target] },
+		});
+
+		/** A base collection that records `.include(...)` calls and returns `rows` as the ORM would. */
+		function makeIncludingCollection(rows: Record<string, unknown>[]) {
+			const include = vi.fn();
+			const collection = {
+				where: () => collection,
+				select: () => collection,
+				take: () => collection,
+				include: (...args: unknown[]) => {
+					include(...args);
+					return collection;
+				},
+				all: async () => rows.map((r) => ({ ...r })),
+				first: async () => (rows[0] ? { ...rows[0] } : null),
+			} as unknown as PrismaNextOrmCollection;
+			return { collection, include };
+		}
+
+		const dbWith = (
+			collections: Record<string, { collection: PrismaNextOrmCollection }>,
+			relations: Record<string, Record<string, unknown>>,
+		): PrismaNextDb => ({
+			orm: {
+				public: Object.fromEntries(
+					Object.entries(collections).map(([name, { collection }]) => [name, collection]),
+				),
+			},
+			contract: {
+				domain: {
+					namespaces: {
+						public: {
+							models: Object.fromEntries(
+								Object.entries(collections).map(([name]) => [
+									name,
+									{ fields: {}, relations: relations[name] ?? {} },
+								]),
+							),
+						},
+					},
+				},
+			},
+		} as PrismaNextDb);
+
+		it("loads a to-many join with .include, limited per row in SQL, and converts nested dates", async () => {
+			const user = makeIncludingCollection([
+				{ id: "u1", sessions: [{ id: "s1", userId: "u1", expiresAt: { epochMilliseconds: 0 } }] },
+				{ id: "u2", sessions: [] },
+			]);
+			const session = makeCollection([]);
+			const sessionWhereSpy = vi.spyOn(session.collection, "where");
+			const db = dbWith(
+				{ User: user, Session: session },
+				{ User: { sessions: relation("Session", "1:N", "id", "userId") } },
+			);
+			const adapter = prisma8Adapter(db, { provider: "postgresql" })(joinsEnabled);
+
+			const result: any[] = await adapter.findMany({
+				model: "user",
+				where: [],
+				limit: 100,
+				join: { session: { limit: 2 } },
+			});
+
+			expect(user.include).toHaveBeenCalledTimes(1);
+			const [relationName, refine] = user.include.mock.calls[0]!;
+			expect(relationName).toBe("sessions");
+			const branch = { take: vi.fn(() => branch) };
+			refine(branch);
+			expect(branch.take).toHaveBeenCalledWith(2);
+			expect(result[0].session).toEqual([
+				expect.objectContaining({ id: "s1", expiresAt: new Date(0) }),
+			]);
+			expect(result[0].sessions).toBeUndefined();
+			expect(result[1].session).toEqual([]);
+			expect(sessionWhereSpy).not.toHaveBeenCalled();
+		});
+
+		it("loads a to-one join with .include for findOne", async () => {
+			const session = makeIncludingCollection([
+				{ id: "s1", userId: "u1", owner: { id: "u1", name: "a" } },
+			]);
+			const db = dbWith(
+				{ Session: session, User: makeCollection([]) },
+				{ Session: { owner: relation("User", "N:1", "userId", "id") } },
+			);
+			const adapter = prisma8Adapter(db, { provider: "postgresql" })(joinsEnabled);
+
+			const result: any = await adapter.findOne({
+				model: "session",
+				where: [{ field: "id", value: "s1" }],
+				join: { user: true },
+			});
+
+			expect(session.include).toHaveBeenCalledWith("owner", undefined);
+			expect(result.user).toEqual(expect.objectContaining({ id: "u1", name: "a" }));
+		});
+
+		it("falls back to one batched query when the contract declares no matching relation", async () => {
+			const opLog: string[] = [];
+			const user = makeIncludingCollection([{ id: "u1" }, { id: "u2" }]);
+			const session = makeCollection([{ id: "s1", userId: "u1" }], { opLog });
+			// A relation on other columns is not Better Auth's join.
+			const db = dbWith(
+				{ User: user, Session: session },
+				{ User: { sessions: relation("Session", "1:N", "id", "otherUserId") } },
+			);
+			const adapter = prisma8Adapter(db, { provider: "postgresql" })(joinsEnabled);
+
+			const result: any[] = await adapter.findMany({
+				model: "user",
+				where: [],
+				limit: 100,
+				join: { session: true },
+			});
+
+			expect(user.include).not.toHaveBeenCalled();
+			expect(opLog).toEqual(['userId.in:["u1","u2"]']);
+			expect(result.find((r: any) => r.id === "u1").session.map((s: any) => s.id)).toEqual(["s1"]);
+			expect(result.find((r: any) => r.id === "u2").session).toEqual([]);
 		});
 	});
 

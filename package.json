@@ -40,6 +40,10 @@
 		"auth",
 		"authentication",
 		"postgresql",
+		"sqlite",
+		"mysql",
+		"mariadb",
+		"mongodb",
 		"typescript"
 	],
 	"engines": {
@@ -50,7 +54,7 @@
 		"build": "tsdown",
 		"test": "vitest run",
 		"test:watch": "vitest",
-		"test:offline": "vitest run --exclude \"**/official-adapter-suite.integration.test.ts\"",
+		"test:offline": "vitest run --exclude \"**/official-adapter-suite*.integration.test.ts\"",
 		"test:coverage": "vitest run --coverage",
 		"typecheck": "tsc --noEmit",
 		"prepublishOnly": "pnpm run typecheck && pnpm run test:offline && pnpm run build",
@@ -59,33 +63,58 @@
 		"release": "pnpm run build && changeset publish"
 	},
 	"dependencies": {
+		"@babel/parser": "^7.29.15",
 		"@js-temporal/polyfill": "^0.5.1"
 	},
 	"peerDependencies": {
 		"@better-auth/core": "^1.7.2",
-		"@prisma/orm-postgres": "^8.0.0-rc.8",
-		"typescript": "^6.0.0"
+		"@prisma/orm-mariadb": "^8.0.0-rc.25",
+		"@prisma/orm-mongo": "^8.0.0-rc.25",
+		"@prisma/orm-mysql": "^8.0.0-rc.25",
+		"@prisma/orm-postgres": "^8.0.0-rc.21",
+		"@prisma/orm-sqlite": "^8.0.0-rc.25",
+		"typescript": "^6.0.0 || ^7.0.0"
 	},
 	"peerDependenciesMeta": {
+		"@prisma/orm-mariadb": {
+			"optional": true
+		},
+		"@prisma/orm-mongo": {
+			"optional": true
+		},
+		"@prisma/orm-mysql": {
+			"optional": true
+		},
+		"@prisma/orm-sqlite": {
+			"optional": true
+		},
 		"typescript": {
 			"optional": true
 		}
 	},
 	"devDependencies": {
-		"@better-auth/core": "^1.7.5",
-		"@better-auth/test-utils": "1.7.7",
-		"@changesets/changelog-github": "^1.0.0",
-		"@changesets/cli": "^3.0.1",
-		"@prisma/orm-postgres": "8.0.0-rc.17",
-		"@types/node": "^26.4.0",
+		"@babel/types": "^7.29.15",
+		"@better-auth/core": "^1.7.29",
+		"@better-auth/test-utils": "1.7.29",
+		"@changesets/changelog-github": "^2.0.0",
+		"@changesets/cli": "^3.1.0",
+		"@prisma/orm-mariadb": "8.0.0-rc.25",
+		"@prisma/orm-mongo": "8.0.0-rc.25",
+		"@prisma/orm-mysql": "8.0.0-rc.25",
+		"@prisma/orm-postgres": "8.0.0-rc.25",
+		"@prisma/orm-sqlite": "8.0.0-rc.25",
+		"@types/node": "^26.6.11",
 		"@types/pg": "^8.23.1",
-		"@vitest/coverage-v8": "^4.1.11",
-		"better-auth": "1.7.7",
+		"@vitest/coverage-v8": "^5.1.2",
+		"better-auth": "1.7.29",
+		"mongodb": "^7.9.1",
 		"pg": "^8.23.0",
-		"tsdown": "^0.23.0",
-		"typescript": "^6.0.0",
-		"vite": "^8.3.0",
-		"vitest": "^4.1.11"
+		"prisma": "8.0.0-rc.36",
+		"temporal-polyfill": "^1.0.9",
+		"tsdown": "^0.23.7",
+		"typescript": "^7.0.2",
+		"vite": "^8.4.0",
+		"vitest": "^5.1.2"
 	},
 	"author": "Lamby"
 }

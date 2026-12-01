@@ -1,4 +1,5 @@
 import type { BetterAuthOptions } from "@better-auth/core";
+import { getCurrentAdapter, runWithTransaction } from "@better-auth/core/context";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@prisma/orm-postgres/orm-client", () => ({
 	and: (...conditions: unknown[]) => conditions.every(Boolean),
@@ -259,5 +260,32 @@ describe("adapter.transaction(cb) — real rollback semantics", () => {
 		// And both the create and the increment were rolled back together.
 		expect(session).toEqual([makeSession("s1", "tok1")]);
 		expect(user).toEqual([{ id: "u1", loginCount: 10 }]);
+	});
+
+	it("a nested runWithTransaction joins the open transaction instead of a savepoint", async () => {
+		// Better Auth flattens nested transactions, so the adapter opens no
+		// savepoint: a caught inner failure does not undo the inner write.
+		const session = [makeSession("s1", "tok1")];
+		const db = makeSnapshottingDb({ Session: session });
+		const transactionSpy = vi.spyOn(db, "transaction");
+		const adapter = prisma8Adapter(db, { provider: "postgresql", transaction: true })(
+			options,
+		);
+		const create = async (token: string) =>
+			(await getCurrentAdapter(adapter)).create({
+				model: "session",
+				data: { token, expiresAt: new Date(0), userId: "u1" },
+			});
+
+		await runWithTransaction(adapter, async () => {
+			await create("tok2");
+			await runWithTransaction(adapter, async () => {
+				await create("tok3");
+				throw new Error("inner failure");
+			}).catch(() => {});
+		});
+
+		expect(transactionSpy).toHaveBeenCalledTimes(1);
+		expect(session.map((r) => r["token"]).sort()).toEqual(["tok1", "tok2", "tok3"]);
 	});
 });

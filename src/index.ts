@@ -8,6 +8,8 @@ export type {
 	PrismaNextFieldProxy,
 	PrismaNextFieldProxyEntry,
 	PrismaNextPredicate,
+	PrismaNextCallbackTools,
+	PrismaNextRawSql,
 	PrismaNextAggregateApi,
 } from "./prisma8-adapter";
 
