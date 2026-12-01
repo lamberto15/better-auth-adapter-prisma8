@@ -172,7 +172,7 @@ function applyEdits(sourceText: string, edits: Edit[]): string {
  */
 function findModelConst(
 	ts: TS,
-	block: Block,
+	block: Block | SourceFile,
 	name: string,
 ): VariableStatement | undefined {
 	for (const statement of block.statements) {
@@ -353,9 +353,11 @@ export async function mergeTypeScriptContract(opts: {
 	}
 
 	// 5. Every entry must trace back to a real `const <Name> = model(...)`
-	// declaration at the top level of the factory body.
+	// declaration at the top level of the factory body — or of the module,
+	// where a contract using `entities` (RLS policies, `rlsEnabled`) has to
+	// declare its models so the scaffold can reference them.
 	for (const name of entries.keys()) {
-		if (!findModelConst(ts, block, name)) {
+		if (!findModelConst(ts, block, name) && !findModelConst(ts, sourceFile, name)) {
 			return fail(
 				`could not find a top-level "const ${name} = model(...)" declaration backing the "${name}" entry in the models map (unusual binding, destructuring, or re-export are not supported)`,
 			);
