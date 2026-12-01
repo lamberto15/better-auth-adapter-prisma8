@@ -4,9 +4,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { BetterAuthPlugin } from "@better-auth/core";
+import postgres from "@prisma/orm-postgres/runtime";
+import { contractFromJson } from "@prisma/orm-postgres/static";
+import { betterAuth } from "better-auth";
 import { getAuthTables } from "better-auth/db";
 import { admin, jwt, organization, twoFactor, username } from "better-auth/plugins";
+import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type Prisma8AdapterConfig, prisma8Adapter } from "./prisma8-adapter";
 import { type GenerateContractOptions, generateContractPrisma } from "./schema-generator";
 import { generateContractTypeScript } from "./typescript-contract-generator";
 
@@ -82,15 +87,20 @@ async function emit(name: string, file: string, source: string): Promise<any> {
 			"",
 		].join("\n"),
 	);
+	await prisma(name, ["contract", "emit"]);
+	return JSON.parse(await readFile(join(project, "contract.json"), "utf8"));
+}
+
+/** Runs the local `prisma` binary in one of the temp projects. */
+async function prisma(name: string, args: string[]): Promise<void> {
 	try {
-		await run(join(repo, "node_modules/.bin/prisma"), ["contract", "emit"], {
-			cwd: project,
+		await run(join(repo, "node_modules/.bin/prisma"), args, {
+			cwd: join(dir, name),
 			env: { ...process.env, DO_NOT_TRACK: "1" },
 		});
 	} catch (error: any) {
-		throw new Error(`prisma contract emit failed for ${name}:\n${error.stdout}\n${error.stderr}`);
+		throw new Error(`prisma ${args[0]} ${args[1]} failed for ${name}:\n${error.stdout}\n${error.stderr}`);
 	}
-	return JSON.parse(await readFile(join(project, "contract.json"), "utf8"));
 }
 
 beforeAll(async () => {
@@ -172,4 +182,107 @@ describe("prisma contract emit accepts both generators' output", () => {
 		expect(user.relations.profile.cardinality).toBe("1:1");
 		expect(user.relations.sessions.cardinality).toBe("1:N");
 	});
+});
+
+const LIVE_PG_URL = process.env["LIVE_PG_URL"];
+
+/**
+ * The generated contracts against a real database: each case gets a fresh
+ * database, `prisma db init` creates the tables from the emitted contract,
+ * and Better Auth runs through the adapter on top.
+ */
+describe.skipIf(!LIVE_PG_URL)("generated contracts against LIVE Postgres", () => {
+	async function liveAuth(project: string, config: Partial<Prisma8AdapterConfig>) {
+		const database = `gen_${project.replace(/-/g, "_")}`;
+		const client = new Client({ connectionString: LIVE_PG_URL });
+		await client.connect();
+		await client.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+		await client.query(`CREATE DATABASE ${database}`);
+		await client.end();
+		const url = new URL(LIVE_PG_URL!);
+		url.pathname = `/${database}`;
+		await prisma(project, ["db", "init", "--db", url.toString()]);
+
+		const json = JSON.parse(await readFile(join(dir, project, "contract.json"), "utf8"));
+		const db = postgres({ contract: contractFromJson(json), url: url.toString() });
+		const auth = betterAuth({
+			database: prisma8Adapter(db as any, { provider: "postgresql", ...config }),
+			emailAndPassword: { enabled: true },
+			plugins: [fixture],
+		});
+		return { auth, adapter: (await auth.$context).adapter, close: () => db.runtime().close() };
+	}
+
+	it("ulid ids: the ORM mints them, and forced ids still fit", async () => {
+		const { auth, adapter, close } = await liveAuth("ulid-psl", { idGenerator: "ulid" });
+		try {
+			const { user } = await auth.api.signUpEmail({
+				body: { email: "ulid@example.com", password: "password1234", name: "U" },
+			});
+			const ulid = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+			expect(user.id).toMatch(ulid);
+			const sessions = await adapter.findMany<{ id: string }>({
+				model: "session",
+				where: [{ field: "userId", value: user.id }],
+			});
+			expect(sessions).toHaveLength(1);
+			expect(sessions[0]!.id).toMatch(ulid);
+			// Better Auth's deterministic verification id is a 32-character
+			// digest: why the id column is text rather than `Ulid` char(26).
+			const forced = "a".repeat(32);
+			const verification = await adapter.create<{ id: string }>({
+				model: "verification",
+				data: { id: forced, identifier: "i", value: "v", expiresAt: new Date() },
+				forceAllowId: true,
+			});
+			expect(verification.id).toBe(forced);
+		} finally {
+			await close();
+		}
+	}, 60_000);
+
+	it("text enums: exact strings round-trip and filter, in a non-public schema", async () => {
+		const { auth, adapter, close } = await liveAuth("namespace-ts", { schema: "auth" });
+		try {
+			const { user } = await auth.api.signUpEmail({
+				body: { email: "enum@example.com", password: "password1234", name: "E" },
+			});
+			const created = await adapter.create<Record<string, unknown>, { status: string }>({
+				model: "profile",
+				data: { userId: user.id, settings: { theme: "dark" }, tags: ["a"], scores: [1] },
+			});
+			expect(created.status).toBe("pending-approval");
+			const find = (where: any[]) =>
+				adapter.findMany<{ status: string; settings: unknown }>({ model: "profile", where });
+			expect(await find([{ field: "status", value: "pending-approval" }])).toHaveLength(1);
+			expect(
+				await find([{ field: "status", operator: "contains", value: "approval" }]),
+			).toHaveLength(1);
+			expect(
+				await find([
+					{ field: "status", operator: "starts_with", value: "PENDING", mode: "insensitive" },
+				]),
+			).toHaveLength(1);
+			expect(
+				await find([{ field: "status", operator: "in", value: ["active", "pending-approval"] }]),
+			).toHaveLength(1);
+			await adapter.update({
+				model: "profile",
+				where: [{ field: "userId", value: user.id }],
+				update: { status: "active" },
+			});
+			const [row] = await find([{ field: "status", operator: "ne", value: "pending-approval" }]);
+			expect(row).toMatchObject({ status: "active", settings: { theme: "dark" } });
+			// The CHECK constraint refuses any other value.
+			await expect(
+				adapter.update({
+					model: "profile",
+					where: [{ field: "userId", value: user.id }],
+					update: { status: "bogus" },
+				}),
+			).rejects.toThrow();
+		} finally {
+			await close();
+		}
+	}, 60_000);
 });
