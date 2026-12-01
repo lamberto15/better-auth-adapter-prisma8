@@ -38,7 +38,7 @@ export interface GenerateContractOptions {
 	 * provider in `prisma.config.ts`, not in the contract, so this only
 	 * changes *type* selection here (scalar lists and `Json` are Postgres-only).
 	 */
-	provider: "postgresql" | "sqlite";
+	provider: "postgresql" | "sqlite" | "mysql" | "mariadb";
 	/** Mirrors `Prisma8AdapterConfig.usePlural`. @default false */
 	usePlural?: boolean | undefined;
 	/** Path the user passed to `generate`. @default DEFAULT_CONTRACT_PATH */

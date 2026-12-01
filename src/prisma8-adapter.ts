@@ -75,7 +75,18 @@ export interface PrismaNextFieldProxyEntry {
 }
 
 export type PrismaNextFieldProxy = Record<string, PrismaNextFieldProxyEntry>;
-export type PrismaNextPredicate = (fields: PrismaNextFieldProxy) => unknown;
+/** `fns.raw` from the ORM's where-callback tools: a SQL fragment, typed by `.returns(...)`. */
+export type PrismaNextRawSql = (
+	strings: TemplateStringsArray,
+	...values: unknown[]
+) => { returns(spec: { codecId: string }): unknown };
+export interface PrismaNextCallbackTools {
+	fns?: { raw?: PrismaNextRawSql } | undefined;
+}
+export type PrismaNextPredicate = (
+	fields: PrismaNextFieldProxy,
+	tools?: PrismaNextCallbackTools,
+) => unknown;
 
 export interface PrismaNextAggregateApi {
 	count(): unknown;
@@ -175,7 +186,7 @@ export interface PrismaNextTransactionContext {
 export interface PrismaNextDb {
 	orm: unknown;
 	/**
-	 * PostgreSQL only — Prisma 8 has no `transaction` method for MongoDB yet.
+	 * Present on every SQL façade — Prisma 8 has no `transaction` method for MongoDB yet.
 	 * Optional because the adapter degrades gracefully when it is absent.
 	 */
 	transaction?: unknown;
@@ -191,14 +202,19 @@ export interface Prisma8AdapterConfig {
 	 * both rely on a transactional read-then-guarded-write) cannot be
 	 * expressed the same way. Track this in the adapter's issue tracker
 	 * before widening the union.
+	 *
+	 * `mysql` and `mariadb` are separate façades (`@prisma/orm-mysql`,
+	 * `@prisma/orm-mariadb`) over the same MySQL target and codecs, and the
+	 * adapter treats them alike.
 	 */
-	provider: "postgresql" | "sqlite";
+	provider: "postgresql" | "sqlite" | "mysql" | "mariadb";
 
 	/**
 	 * The database schema namespace models are addressed under —
 	 * `db.orm.<schema>.<Model>`. Prisma 8 keys the ORM facet by schema before
-	 * model, and `public` is PostgreSQL's default schema. Override this if your
-	 * contract puts Better Auth's models in a different schema.
+	 * model on PostgreSQL, and `public` is its default schema. Override this if
+	 * your contract puts Better Auth's models in a different schema. Ignored on
+	 * SQLite, MySQL and MariaDB, whose ORM facet is flat (`db.orm.<Model>`).
 	 * @default "public"
 	 */
 	schema?: string | undefined;
@@ -265,7 +281,7 @@ function toContractModelName(model: string): string {
 function getOrmCollection(
 	db: Pick<PrismaNextDb, "orm"> | PrismaNextTransactionContext,
 	model: string,
-	schema: string,
+	schema: string | undefined,
 ): PrismaNextOrmCollection {
 	const namespaces = db.orm as Record<string, PrismaNextOrmNamespace | undefined>;
 	if (namespaces == null || typeof namespaces !== "object") {
@@ -274,7 +290,8 @@ function getOrmCollection(
 		);
 	}
 
-	const namespace = namespaces[schema];
+	// `undefined` schema: a flat ORM facet (SQLite, MySQL, MariaDB), models directly on `db.orm`.
+	const namespace = schema === undefined ? (db.orm as PrismaNextOrmNamespace) : namespaces[schema];
 	if (!namespace) {
 		const available = Object.keys(namespaces).join(", ") || "none";
 		throw new BetterAuthError(
@@ -286,7 +303,7 @@ function getOrmCollection(
 	const collection = namespace[contractModel];
 	if (!collection) {
 		throw new BetterAuthError(
-			`Model ${model} (contract model ${schema}.${contractModel}) does not exist in the data contract. Add it to contract.prisma and run 'prisma contract emit'.`,
+			`Model ${model} (contract model ${schema === undefined ? "" : `${schema}.`}${contractModel}) does not exist in the data contract. Add it to contract.prisma and run 'prisma contract emit'.`,
 		);
 	}
 	return collection;
@@ -345,11 +362,6 @@ function fromStorageRow<T>(row: T): T {
  * since predicate values never pass through this wrapper's methods; every
  * other narrowing/read/write method is re-wrapped so the whole chain
  * (`.where(...).select(...).all()`, etc.) stays converted end to end.
- *
- * PostgreSQL only: SQLite is not a real Prisma 8 target yet (see the
- * README's scope section), so there is nothing to verify this against for
- * that provider, and applying an unverified conversion there risks being
- * wrong in a direction nobody can currently check.
  */
 function withDateConversion(
 	collection: PrismaNextOrmCollection,
@@ -398,14 +410,9 @@ function withDateConversion(
  * operators, so over-matching here is an auth-bypass class of bug: always
  * escape.
  *
- * Assumption (explicit, because the Prisma Next runtime does not document
- * it): the generated SQL relies on the backend's default `LIKE` escape
- * character. That is `\` on PostgreSQL. SQLite has *no* default escape
- * character unless the statement carries an `ESCAPE '\'` clause, and the
- * field proxy gives us no way to add one — so on SQLite an escaped `%`/`_`
- * degrades to a literal-backslash match, i.e. it *under*-matches. That is
- * the safe direction to fail in for auth predicates; revisit if/when the
- * runtime exposes an escape option.
+ * The escape character is `\`: the default on PostgreSQL, MySQL and
+ * MariaDB. SQLite has no default, so its `LIKE`s carry an explicit
+ * `ESCAPE '\'` (see `insensitiveLike`; case-sensitive matches use `GLOB`).
  */
 function escapeLikeLiteral(value: string): string {
 	return value.replace(/[\\%_]/g, (char) => `\\${char}`);
@@ -425,6 +432,27 @@ function likePatternFor(
 			return `%${escaped}`;
 	}
 }
+
+/** The same match as a case-sensitive SQLite `GLOB` (its `LIKE` ignores ASCII case). */
+function globPatternFor(
+	value: string,
+	operator: "contains" | "starts_with" | "ends_with",
+): string {
+	const escaped = value.replace(/[*?[]/g, (char) => `[${char}]`);
+	return operator === "contains"
+		? `*${escaped}*`
+		: operator === "starts_with"
+			? `${escaped}*`
+			: `*${escaped}`;
+}
+
+/** The boolean codec each target's `fns.raw` condition is typed with. */
+const BOOLEAN_CODEC: Record<Prisma8AdapterConfig["provider"], string> = {
+	postgresql: "pg/bool@1",
+	sqlite: "sqlite/boolean@1",
+	mysql: "mysql/boolean@1",
+	mariadb: "mysql/boolean@1",
+};
 
 /**
  * Wrap a raw runtime/driver failure in a `BetterAuthError` that names the
@@ -457,12 +485,15 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 		| (<T>(callback: (tx: PrismaNextTransactionContext) => Promise<T>) => Promise<T>)
 		| undefined;
 	const dbSupportsTransactions = typeof runTransaction === "function";
-	const schemaNamespace = config.schema ?? "public";
+	// Only Postgres keys `db.orm` by schema; the other SQL façades are flat.
+	const schemaNamespace =
+		config.provider === "postgresql" ? (config.schema ?? "public") : undefined;
 
 	// Each field's codec, from the contract the client was built with. On
-	// 8.0.0-rc.25 `DateTime` takes a JS `Date`; only a Temporal timestamp codec
-	// (`TimestamptzTemporal`, or a contract emitted by an older release) takes
-	// a `Temporal.Instant`.
+	// 8.0.0-rc.25 `DateTime` takes a JS `Date` on every SQL target; only a
+	// Temporal instant codec (`TimestamptzTemporal`, `DateTime(as: temporal)`,
+	// or a Postgres contract emitted by an older release) takes a
+	// `Temporal.Instant`. Flat façades keep their models under `__unbound__`.
 	const contractModels = (
 		db as {
 			contract?: {
@@ -474,34 +505,33 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 				};
 			};
 		}
-	).contract?.domain?.namespaces?.[schemaNamespace]?.models;
+	).contract?.domain?.namespaces?.[schemaNamespace ?? "__unbound__"]?.models;
 	const sendsAsInstant = (model: string, field: string): boolean => {
-		if (config.provider !== "postgresql") return false;
-		// A client without `db.contract` predates per-codec dates: every timestamp took an Instant.
-		if (!contractModels) return true;
+		// A Postgres client without `db.contract` predates per-codec dates: every timestamp took an Instant.
+		if (!contractModels) return config.provider === "postgresql";
 		const codecId = contractModels[toContractModelName(model)]?.fields?.[field]?.type?.codecId;
-		return codecId !== undefined && /^pg\/timestamp(tz)?-temporal@/.test(codecId);
+		return (
+			codecId !== undefined &&
+			/^(pg\/timestamp(tz)?|sqlite\/datetime|mysql\/(datetime|timestamp))-temporal@/.test(codecId)
+		);
 	};
 
 	/**
-	 * `getOrmCollection` plus the Postgres date-conversion wrapper, in one
-	 * call — every collection the adapter touches goes through here so
-	 * neither concern can be forgotten at a call site. See
-	 * `withDateConversion`'s doc for why this is Postgres-only.
+	 * `getOrmCollection` plus the date-conversion wrapper, in one call —
+	 * every collection the adapter touches goes through here so neither
+	 * concern can be forgotten at a call site.
 	 */
 	const resolveCollection = (
 		client: Pick<PrismaNextDb, "orm"> | PrismaNextTransactionContext,
 		model: string,
 	): PrismaNextOrmCollection => {
 		const collection = getOrmCollection(client, model, schemaNamespace);
-		return config.provider === "postgresql"
-			? withDateConversion(collection, (field) => sendsAsInstant(model, field))
-			: collection;
+		return withDateConversion(collection, (field) => sendsAsInstant(model, field));
 	};
 
 	if (config.transaction === true && !dbSupportsTransactions) {
 		throw new BetterAuthError(
-			"[prisma8] `transaction: true` was requested but the provided Prisma Next client has no `db.transaction(...)`. Prisma 8 provides one on PostgreSQL but not on MongoDB — use a Postgres client, or set `transaction: false`.",
+			"[prisma8] `transaction: true` was requested but the provided Prisma Next client has no `db.transaction(...)`. Prisma 8 provides one on its SQL façades but not on MongoDB — use a SQL client, or set `transaction: false`.",
 		);
 	}
 
@@ -584,6 +614,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 				fields: PrismaNextFieldProxy,
 				model: string,
 				where: Where,
+				tools?: PrismaNextCallbackTools,
 			): unknown => {
 				// `CleanedWhere.field` has already been mapped through
 				// `getFieldName` by the factory; re-running it is idempotent
@@ -614,15 +645,60 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 				const insensitive = mode === "insensitive" && isStringValue;
 
 				/**
-				 * Case-insensitive comparison of a *literal* (not a pattern):
-				 * the value is LIKE-escaped first so wildcards inside it stay
-				 * literal. PostgreSQL has `ILIKE`; SQLite does not, but its
-				 * `LIKE` is already case-insensitive for ASCII by default
-				 * (`PRAGMA case_sensitive_like` off), which is the same
-				 * fallback Better Auth's own SQL adapters use.
+				 * A SQL condition the field proxy cannot express, through the
+				 * where callback's `fns.raw`. Only SQLite, MySQL and MariaDB
+				 * need one: they have no `ilike`, SQLite's `LIKE` has no default
+				 * escape character and ignores ASCII case, and MySQL's default
+				 * collations compare case- and accent-insensitively.
+				 */
+				const sql = (strings: TemplateStringsArray, ...values: unknown[]): unknown => {
+					const raw = tools?.fns?.raw;
+					if (!raw) {
+						throw new BetterAuthError(
+							`[prisma8] String matching on ${config.provider} needs the ORM's 'fns.raw' in where callbacks, which this client does not pass.`,
+						);
+					}
+					return raw(strings, ...values).returns({ codecId: BOOLEAN_CODEC[config.provider] });
+				};
+				const isMysqlFamily = config.provider === "mysql" || config.provider === "mariadb";
+
+				/**
+				 * Case-insensitive `LIKE` of an already-escaped pattern. Also how
+				 * a *literal* is compared insensitively: LIKE-escaped first so
+				 * wildcards inside it stay literal. SQLite's `LIKE` ignores ASCII
+				 * case on its own; MySQL's ignores it only under a `_ci`
+				 * collation, so both sides are lowered.
 				 */
 				const insensitiveLike = (pattern: string): unknown =>
-					config.provider === "postgresql" ? field.ilike(pattern) : field.like(pattern);
+					config.provider === "postgresql"
+						? field.ilike(pattern)
+						: config.provider === "sqlite"
+							? sql`${field} LIKE ${pattern} ESCAPE '\\'`
+							: sql`LOWER(${field}) LIKE LOWER(${pattern})`;
+
+				/** Case-sensitive contains / starts_with / ends_with, whatever the collation. */
+				const sensitiveLike = (
+					literal: string,
+					operator: "contains" | "starts_with" | "ends_with",
+				): unknown =>
+					config.provider === "postgresql"
+						? field.like(likePatternFor(literal, operator))
+						: config.provider === "sqlite"
+							? sql`${field} GLOB ${globPatternFor(literal, operator)}`
+							: sql`CAST(${field} AS BINARY) LIKE CAST(${likePatternFor(literal, operator)} AS BINARY)`;
+
+				/**
+				 * Case-sensitive equality. On MySQL/MariaDB a string is also
+				 * compared byte for byte, since the default collations match
+				 * `a` to `A` (and `e` to `é`); the plain `=` stays so the index
+				 * is still used.
+				 */
+				const exactEq = (v: unknown): unknown =>
+					isMysqlFamily && typeof v === "string"
+						? and(field.eq(v), sql`CAST(${field} AS BINARY) = CAST(${v} AS BINARY)`)
+						: field.eq(v);
+				const exactMembers = (values: readonly unknown[]): boolean =>
+					isMysqlFamily && values.every((v) => typeof v === "string");
 
 				/**
 				 * `in` / `not_in` have no case-insensitive primitive on the
@@ -652,14 +728,13 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 						if (value === null) return field.isNull();
 						return insensitive
 							? insensitiveLike(escapeLikeLiteral(value as string))
-							: field.eq(value);
+							: exactEq(value);
 					}
 					case "ne": {
 						// `<> NULL` is likewise never true — use IS NOT NULL.
 						if (value === null) return field.isNotNull();
-						return insensitive
-							? not(insensitiveLike(escapeLikeLiteral(value as string)))
-							: field.neq(value);
+						if (insensitive) return not(insensitiveLike(escapeLikeLiteral(value as string)));
+						return exactMembers([value]) ? not(exactEq(value)) : field.neq(value);
 					}
 					case "lt":
 						return field.lt(value);
@@ -682,7 +757,9 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 							? anyOf(
 									values.map((v) => insensitiveLike(escapeLikeLiteral(v as string))),
 								)
-							: field.in(values);
+							: exactMembers(values)
+								? anyOf(values.map(exactEq))
+								: field.in(values);
 						return hasNull ? or(membership, field.isNull()) : membership;
 					}
 					case "not_in": {
@@ -706,6 +783,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 								values.map((v) => not(insensitiveLike(escapeLikeLiteral(v as string)))),
 							);
 						}
+						if (exactMembers(values)) return allOf(values.map((v) => not(exactEq(v))));
 						// `notIn` is the documented primitive; `not(in(...))` is
 						// the fallback for proxies that don't expose it. Both
 						// inherit SQL's three-valued logic: a NULL column value
@@ -721,8 +799,9 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 								`[prisma8] The '${operator}' operator on ${model}.${where.field} requires a string value, received ${typeof where.value}.`,
 							);
 						}
-						const pattern = likePatternFor(where.value, operator);
-						return insensitive ? insensitiveLike(pattern) : field.like(pattern);
+						return insensitive
+							? insensitiveLike(likePatternFor(where.value, operator))
+							: sensitiveLike(where.value, operator);
 					}
 					default:
 						throw new BetterAuthError(`Unsupported where operator: ${operator}`);
@@ -750,11 +829,11 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 				where: Where[] | undefined,
 			): PrismaNextPredicate | undefined => {
 				if (!where || where.length === 0) return undefined;
-				return (fields: PrismaNextFieldProxy) => {
+				return (fields: PrismaNextFieldProxy, tools?: PrismaNextCallbackTools) => {
 					const andConditions: unknown[] = [];
 					const orConditions: unknown[] = [];
 					for (const clause of where) {
-						const condition = buildSingleCondition(fields, model, clause);
+						const condition = buildSingleCondition(fields, model, clause, tools);
 						if ((clause.connector ?? "AND") === "OR") orConditions.push(condition);
 						else andConditions.push(condition);
 					}
@@ -857,7 +936,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 					}
 					const basePredicate = buildPredicate(model, where);
 					const guardedPredicate: PrismaNextPredicate = basePredicate
-						? (fields) => and(basePredicate(fields), idEqPredicate(id)(fields))
+						? (fields, tools) => and(basePredicate(fields, tools), idEqPredicate(id)(fields))
 						: idEqPredicate(id);
 					return mutate(tx, target, guardedPredicate);
 				});
@@ -1257,18 +1336,19 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 		adapterName: "Prisma 8 Adapter",
 		usePlural: config.usePlural ?? false,
 		debugLogs: config.debugLogs ?? false,
-		// SQLite has no JSON column type, so the factory stringifies JSON
-		// values on the way in and parses them on the way out.
-		supportsJSON: config.provider === "postgresql",
+		// Every SQL target has a `Json` codec (`jsonb`/`json` on Postgres,
+		// `json` on MySQL/MariaDB, JSON text on SQLite) that takes and returns
+		// the parsed value, so the factory must not stringify it first.
+		supportsJSON: true,
 		// Same deal for `string[]` / `number[]`: PostgreSQL has native array
 		// columns and Prisma Next spells them `field.text().many()`, which is
 		// exactly what this package's schema and contract generators emit for
 		// Postgres. The factory's default here is `false`, which would make it
 		// JSON-*stringify* an array before handing it over — a `text` value
 		// into a `text[]` column, which the ORM's array codec rejects with a
-		// bare "Cannot read properties of undefined (reading 'codecId')". On
-		// SQLite the generators fall back to a serialized TEXT column, so
-		// `false` is the correct answer there.
+		// bare "Cannot read properties of undefined (reading 'codecId')". SQLite,
+		// MySQL and MariaDB have no scalar lists; the generators fall back to a
+		// serialized TEXT column, so `false` is the correct answer there.
 		supportsArrays: config.provider === "postgresql",
 		// On PostgreSQL, `advanced.database.generateId: "uuid"` now gets a
 		// database-side `gen_random_uuid()` default (see `useUUID` in
@@ -1276,7 +1356,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 		// than Better Auth generating the UUID in application code — matching
 		// what `@better-auth/kysely-adapter`, `@better-auth/drizzle-adapter`,
 		// and `@better-auth/prisma-adapter` all declare for their Postgres
-		// target. `false` on SQLite: nothing in this package's SQLite lane
+		// target. `false` elsewhere: nothing in this package's other lanes
 		// emits a matching default, and declaring `true` without one would
 		// have Better Auth omit the id from every insert while the database
 		// has no default to fill it with, failing every create with a
@@ -1284,10 +1364,10 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 		supportsUUIDs: config.provider === "postgresql",
 		supportsDates: true,
 		supportsBooleans: true,
-		// Both targets can express a numeric primary key — `SERIAL`/`IDENTITY`
+		// Every target can express a numeric primary key — `SERIAL`/`IDENTITY`
 		// on PostgreSQL, `INTEGER PRIMARY KEY` (the rowid alias, which
-		// auto-increments) on SQLite — so `advanced.database.generateId:
-		// "serial"` is supported on either. Reporting `false` for SQLite made
+		// auto-increments) on SQLite, `AUTO_INCREMENT` on MySQL/MariaDB — so
+		// `advanced.database.generateId: "serial"` is supported on each. Reporting `false` for SQLite made
 		// the factory reject that option and quietly fall back to string ids.
 		supportsNumericIds: true,
 		transaction:
