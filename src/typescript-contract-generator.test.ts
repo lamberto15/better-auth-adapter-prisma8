@@ -230,10 +230,23 @@ describe("field types", () => {
 		// `.many()` is the scalar-list modifier on the field builder.
 		expect(code).toContain("sl: field.column(type.String()).many(),");
 		expect(code).toContain("nl: field.column(type.Int()).many(),");
-		// A literal union is a plain text column plus a note — a synthesized
-		// enum would be invalid for the many plugin schemas whose literals are
-		// not bare identifiers.
-		expect(code).toContain("lit: field.column(type.String()), // one of: active, revoked");
+		// A literal union is a text enum, declared before its model and
+		// returned under `enums`.
+		expect(code).toContain("lit: field.namedType(ThingLit),");
+		expect(code).toContain(
+			'const ThingLit = enumType("ThingLit", { codecId: "pg/text@1" }, member("active", "active"), member("revoked", "revoked"));',
+		);
+		expect(code).toContain("enums: { ThingLit },");
+		expect(code).toContain("import { defineContract, enumType, member } from");
+	});
+
+	it("keeps a literal union a text column on the merge path, which cannot add `enums`", () => {
+		const code = generateContractTypeScript({
+			tables: { thing: { modelName: "thing", fields: { lit: { type: ["a", "b"] } } } },
+			provider: "postgresql",
+			existingSchema: "",
+		});
+		expect(code).toContain("lit: field.column(type.String()), // one of: a, b");
 	});
 
 	it("degrades json and scalar lists on SQLite, with a note", () => {
@@ -337,7 +350,45 @@ describe("ids", () => {
 
 	it("emits an integer identity id under useNumberId", () => {
 		const code = generate({ useNumberId: true });
-		expect(code).toContain('id: field.column(type.Int()).id().defaultSql("autoincrement()"),');
+		expect(code).toContain("id: field.column(type.Int()).id().default(autoincrement()),");
+		expect(code).toContain("import { autoincrement, defineContract } from");
+		expect(code).not.toContain("defaultSql");
+	});
+
+	it("emits a generated text id for idGenerator, keeping text foreign keys", () => {
+		const code = generate({ idGenerator: "ulid" });
+		expect(code).toContain("id: field.column(type.String()).id().onCreate(gen.ulid()),");
+		expect(code).toContain("userId: field.column(type.String()),");
+		expect(code).toContain("({ field, model, type, gen, rel })");
+		expect(generate({ idGenerator: "cuid2" })).toContain(".onCreate(gen.cuid(2))");
+	});
+
+	it("puts every model in a non-public namespace the scaffold declares", () => {
+		const code = generate({ namespace: "auth" });
+		expect(code).toContain('defineContract({ namespaces: ["auth"] },');
+		expect(code).toContain('const User = model("User", {\n    namespace: "auth",\n');
+		expect(generate({ namespace: "public" })).toBe(generate());
+	});
+
+	it("emits a hasOne back-relation for a unique foreign key", () => {
+		const code = generate({
+			tables: {
+				...coreTables,
+				profile: {
+					modelName: "profile",
+					fields: {
+						userId: {
+							type: "string",
+							required: true,
+							unique: true,
+							references: { model: "user", field: "id" },
+						},
+					},
+				},
+			},
+		});
+		expect(code).toContain('profile: rel.hasOne(Profile, { by: "userId" }),');
+		expect(code).toContain('sessions: rel.hasMany(Session, { by: "userId" }),');
 	});
 
 	it("retypes foreign keys to match a numeric id", () => {
@@ -366,7 +417,7 @@ describe("ids", () => {
 		// generator still has to pick one deterministically rather than
 		// emitting something inconsistent.
 		const code = generate({ useNumberId: true, useUUID: true });
-		expect(code).toContain('id: field.column(type.Int()).id().defaultSql("autoincrement()"),');
+		expect(code).toContain("id: field.column(type.Int()).id().default(autoincrement()),");
 		expect(code).not.toContain("gen_random_uuid()");
 	});
 });

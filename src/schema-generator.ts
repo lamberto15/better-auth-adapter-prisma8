@@ -8,7 +8,7 @@ import { BetterAuthError } from "@better-auth/core/error";
 import type { ContractAuthoringMode } from "./contract-discovery";
 import { modeFromExtension } from "./contract-discovery";
 import { mergeTypeScriptContract } from "./typescript-contract-merge";
-import { generateContractTypeScript } from "./typescript-contract-generator";
+import { builderModuleFor, generateContractTypeScript } from "./typescript-contract-generator";
 
 /**
  * Last-resort fallback only — **not** how the contract path is normally
@@ -83,6 +83,49 @@ export interface GenerateContractOptions {
 	 * @default false
 	 */
 	useUUID?: boolean | undefined;
+	/**
+	 * Mirrors `Prisma8AdapterConfig.idGenerator`: the ORM runtime mints the id
+	 * with this generator on create (`String @id @onCreate(ulid())`). Ignored
+	 * when `useNumberId` or `useUUID` is set.
+	 *
+	 * A `String` (`text`) column, not the `Ulid`/`Cuid2`/… `char(n)` aliases:
+	 * Better Auth still writes some ids itself (`forceAllowId`, e.g. the
+	 * deterministic verification id, a 32-character base64url digest), and a
+	 * `char(26)` column would reject them. Foreign keys stay `String` too.
+	 */
+	idGenerator?: "cuid2" | "ulid" | "nanoid" | "ksuid" | undefined;
+	/**
+	 * Mirrors `Prisma8AdapterConfig.schema`. A Postgres schema other than
+	 * `public` (the default namespace) puts the models in
+	 * `namespace <name> { … }`, which is where `db.orm.<name>` finds them.
+	 */
+	namespace?: string | undefined;
+}
+
+/** Each `idGenerator`'s PSL call; the TypeScript builder writes `gen.<call>`. */
+export const ID_GENERATOR_CALLS = {
+	cuid2: "cuid(2)",
+	ulid: "ulid()",
+	nanoid: "nanoid()",
+	ksuid: "ksuid()",
+} as const;
+
+/**
+ * Enum members for Better Auth's literal values. A member *name* must be an
+ * identifier, but its stored value is any string (`pending_approval =
+ * "pending-approval"`), so the name is a sanitized, de-duplicated form of the
+ * value and the value is stored verbatim.
+ */
+export function enumMembersFor(values: readonly string[]): [string, string][] {
+	const taken = new Set<string>();
+	return values.map((value) => {
+		let name = value.replace(/[^A-Za-z0-9_]/g, "_");
+		if (!/^[A-Za-z_]/.test(name)) name = `_${name}`;
+		const base = name;
+		for (let i = 2; taken.has(name); i++) name = `${base}_${i}`;
+		taken.add(name);
+		return [name, value];
+	});
 }
 
 /**
@@ -160,6 +203,8 @@ interface ResolvedModel {
 	blockAttributes: string[];
 	/** Back-relation fields other models contribute to this one. */
 	backRelations: EmittedField[];
+	/** Enums this model's literal-union fields use, rendered before it. */
+	enums: { name: string; members: [string, string][] }[];
 }
 
 /**
@@ -169,15 +214,13 @@ interface ResolvedModel {
 function scalarTypeFor(
 	field: DBFieldAttribute,
 	provider: GenerateContractOptions["provider"],
-): { type: string; note?: string; isList: boolean } {
+): { type: string; note?: string | undefined; isList: boolean } {
 	const type = field.type;
 
 	// `Array<LiteralString>` — a string-literal union (e.g. ["active","revoked"]).
-	// Deliberately emitted as `String` on both providers rather than a Prisma
-	// `enum` block: Better Auth's literals are arbitrary strings (hyphens,
-	// dots, spaces all occur in plugin schemas) and PSL enum members must be
-	// bare identifiers, so a generated enum would be invalid for a large
-	// fraction of real schemas. The allowed values are recorded in a comment.
+	// On Postgres `resolveModels` turns it into a text enum before this runs;
+	// SQLite has no CHECK constraints for an enum, so it stays `String` there
+	// and the allowed values are recorded in a comment.
 	if (Array.isArray(type)) {
 		return {
 			type: "String",
@@ -199,8 +242,10 @@ function scalarTypeFor(
 			// SQLite has no first-class Json in the Prisma Next type system;
 			// store the serialized document as TEXT instead of emitting a type
 			// the contract can't satisfy.
+			// `jsonb`, not bare `Json` (a `json` column, which has no equality,
+			// index or unique), matching the TypeScript generator's `type.Jsonb()`.
 			return provider === "postgresql"
-				? { type: "Json", isList: false }
+				? { type: "Json(storage: jsonb)", isList: false }
 				: {
 						type: "String",
 						note: "json — SQLite has no native Json type; stored as serialized TEXT",
@@ -276,6 +321,7 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 	const usePlural = opts.usePlural ?? false;
 	const useNumberId = opts.useNumberId ?? false;
 	const useUUID = !useNumberId && (opts.useUUID ?? false);
+	const idGenerator = useNumberId || useUUID ? undefined : opts.idGenerator;
 	const idType = useNumberId ? "Int" : "String";
 
 	const keys = Object.keys(tables);
@@ -312,15 +358,18 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 						? ["@id", "@default(autoincrement())"]
 						: useUUID
 							? ["@id", "@onCreate(uuid(7))"]
-							: ["@id"],
+							: idGenerator
+								? ["@id", `@onCreate(${ID_GENERATOR_CALLS[idGenerator]})`]
+								: ["@id"],
 					note:
-						useNumberId || useUUID
+						useNumberId || useUUID || idGenerator
 							? undefined
 							: "id is generated by Better Auth, not the database",
 				},
 			],
 			blockAttributes: [],
 			backRelations: [],
+			enums: [],
 		});
 	}
 
@@ -364,12 +413,24 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 			const column = columnNameFor(fieldKey, field);
 			const scalar = scalarTypeFor(field, provider);
 			const attributes: string[] = [];
+			let enumMembers: [string, string][] | undefined;
+			if (Array.isArray(field.type) && provider === "postgresql") {
+				// A text enum: the column stays `text` holding Better Auth's exact
+				// strings, and Prisma adds a CHECK that it is one of them.
+				const name = `${model.contractName}${column[0]!.toUpperCase()}${column.slice(1)}`;
+				enumMembers = enumMembersFor(field.type);
+				model.enums.push({ name, members: enumMembers });
+				scalar.type = name;
+				scalar.note = undefined;
+			}
 
 			// Prisma rejects an optional scalar list (`String[]?`), so the `?`
 			// only applies to non-list types.
 			const optional = field.required === false && !scalar.isList;
 			if (field.unique) attributes.push("@unique");
-			const defaultAttribute = defaultAttributeFor(field);
+			// An enum field's default names the member, not the stored value.
+			const member = enumMembers?.find(([, value]) => value === field.defaultValue);
+			const defaultAttribute = member ? `@default(${member[0]})` : defaultAttributeFor(field);
 			if (defaultAttribute) attributes.push(defaultAttribute);
 			// `onUpdate` is documented as creating a database-level on-update
 			// trigger: `now` on both create and update (Prisma 8 removed `@updatedAt`).
@@ -452,9 +513,12 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 					],
 				});
 
+				// A unique FK is a one-to-one: Prisma wants a single optional
+				// back-reference (`Model?`), which `include`s as cardinality 1:1.
+				const oneToOne = field.unique === true;
 				target.backRelations.push({
-					name: backRelationName(target, model.tableName, column),
-					type: `${model.contractName}[]`,
+					name: backRelationName(target, model.tableName, column, oneToOne),
+					type: `${model.contractName}${oneToOne ? "?" : "[]"}`,
 					attributes: disambiguationName ? [`@relation(${disambiguationName})`] : [],
 				});
 			}
@@ -488,15 +552,17 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 /**
  * Names the list field on the referenced model. Two models can be joined more
  * than once (e.g. an audit table with `actorId` and `subjectId` both pointing
- * at `user`), so a collision falls back to including the FK column.
+ * at `user`), so a collision falls back to including the FK column. A
+ * one-to-one back-reference is singular.
  */
 function backRelationName(
 	target: ResolvedModel,
 	referencingTableName: string,
 	fkColumn: string,
+	oneToOne = false,
 ): string {
 	const base = lowerFirst(referencingTableName);
-	const plural = base.endsWith("s") ? base : `${base}s`;
+	const plural = oneToOne || base.endsWith("s") ? base : `${base}s`;
 	const taken = new Set([
 		...target.fields.map((f) => f.name),
 		...target.backRelations.map((f) => f.name),
@@ -536,6 +602,31 @@ function renderModel(model: ResolvedModel): string {
 		...blockAttributes,
 		"}",
 	].join("\n");
+}
+
+/** An enum block: a `text` column holding each member's value verbatim. */
+function renderEnum(e: ResolvedModel["enums"][number]): string {
+	const width = Math.max(...e.members.map(([name]) => name.length));
+	return [
+		`enum ${e.name} {`,
+		'  @@type("pg/text@1")',
+		...e.members.map(([name, value]) => `  ${name.padEnd(width)} = ${JSON.stringify(value)}`),
+		"}",
+	].join("\n");
+}
+
+/**
+ * The enum blocks, then the model blocks, inside `namespace <name> { … }`
+ * unless that is `public`. Enums stay top-level: Prisma refuses an enum
+ * inside a namespace (`PSL_ENUM_NAMESPACE_NOT_SUPPORTED`).
+ */
+function renderModels(models: ResolvedModel[], namespace: string | undefined): string {
+	const enums = models.flatMap((model) => model.enums.map(renderEnum));
+	let body = models.map(renderModel).join("\n\n");
+	if (namespace !== undefined && namespace !== "public") {
+		body = `namespace ${namespace} {\n${body.replace(/^(?=.)/gm, "  ")}\n}`;
+	}
+	return [...enums, body].join("\n\n");
 }
 
 const HEADER = [
@@ -581,7 +672,7 @@ export function generateContractPrisma(opts: GenerateContractOptions): string {
 
 	if (opts.existingSchema === undefined) {
 		if (models.length === 0) return `${HEADER}\n`;
-		return `${HEADER}\n\n${models.map(renderModel).join("\n\n")}\n`;
+		return `${HEADER}\n\n${renderModels(models, opts.namespace)}\n`;
 	}
 
 	const present = existingModelNames(opts.existingSchema);
@@ -615,7 +706,7 @@ export function generateContractPrisma(opts: GenerateContractOptions): string {
 		);
 	}
 
-	return `${preamble.join("\n")}\n\n${missing.map(renderModel).join("\n\n")}\n`;
+	return `${preamble.join("\n")}\n\n${renderModels(missing, opts.namespace)}\n`;
 }
 
 /**
@@ -693,8 +784,15 @@ export async function createPrisma8Schema(
 		});
 		if (attempt.code !== undefined) {
 			// `code` is now the complete file — same reasoning as the PSL merge
-			// path below: safe for the CLI's unconditional overwrite.
-			return { code: attempt.code, path, overwrite: true };
+			// path below: safe for the CLI's unconditional overwrite. The merger
+			// edits no imports, so a new `.default(autoincrement())` gets its own.
+			const needsImport =
+				missing.includes("autoincrement()") &&
+				!/import\s*\{[^}]*\bautoincrement\b/.test(opts.existingSchema!);
+			const code = needsImport
+				? `import { autoincrement } from ${JSON.stringify(builderModuleFor(opts.provider))};\n${attempt.code}`
+				: attempt.code;
+			return { code, path, overwrite: true };
 		}
 
 		throw new BetterAuthError(

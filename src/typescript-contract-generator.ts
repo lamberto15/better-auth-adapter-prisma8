@@ -1,5 +1,9 @@
 import type { DBFieldAttribute, DBTableIndex } from "@better-auth/core/db";
-import type { GenerateContractOptions } from "./schema-generator";
+import {
+	enumMembersFor,
+	type GenerateContractOptions,
+	ID_GENERATOR_CALLS,
+} from "./schema-generator";
 
 /**
  * Emits a Prisma 8 **TypeScript** data contract (`contract.ts`), the sibling
@@ -31,7 +35,7 @@ export const DEFAULT_TS_CONTRACT_PATH = "prisma/contract.ts";
  * the one this repo depends on. The SQLite specifier follows Prisma's own
  * package naming.
  */
-function builderModuleFor(provider: GenerateContractOptions["provider"]): string {
+export function builderModuleFor(provider: GenerateContractOptions["provider"]): string {
 	return provider === "sqlite"
 		? "@prisma/orm-sqlite/contract-builder"
 		: "@prisma/orm-postgres/contract-builder";
@@ -155,6 +159,10 @@ export interface ResolvedModel {
 	indexes: EmittedIndex[];
 	/** Compound `@@unique` equivalents — the `.attributes({ uniques })` stage. */
 	uniques: EmittedIndex[];
+	/** Text enums this model's literal-union fields use, declared before it. */
+	enums: { name: string; members: [string, string][] }[];
+	/** The non-default Postgres schema the model lives in, if any. */
+	namespace?: string | undefined;
 }
 
 /**
@@ -167,13 +175,11 @@ export interface ResolvedModel {
 function baseExpressionFor(
 	field: DBFieldAttribute,
 	provider: GenerateContractOptions["provider"],
-): { expression: string; note?: string; isList: boolean } {
+): { expression: string; note?: string | undefined; isList: boolean } {
 	const type = field.type;
 
-	// `Array<LiteralString>` — a string-literal union. Emitted as a plain text
-	// column for the same reason the PSL generator refuses to synthesize an
-	// `enum`: Better Auth's literals are arbitrary strings, and a generated
-	// enum would be invalid for a large share of real plugin schemas.
+	// `Array<LiteralString>` — a string-literal union. A plain text column
+	// here; `resolveModels` makes it a text enum where it can (see there).
 	if (Array.isArray(type)) {
 		return {
 			expression: "field.column(type.String())",
@@ -258,17 +264,19 @@ function defaultCallFor(field: DBFieldAttribute): string | undefined {
 }
 
 /** The id column's builder chain. */
-function idExpressionFor(useNumberId: boolean, useUUID: boolean): string {
+function idExpressionFor(
+	useNumberId: boolean,
+	useUUID: boolean,
+	idGenerator: GenerateContractOptions["idGenerator"],
+): string {
 	// `field.column(type.String()).id()` is the TS spelling of PSL's `String @id` with no
 	// default: Better Auth generates ids in application code, so the column
 	// must not carry a generator.
 	//
-	// `useNumberId` is PSL's `Int @id @default(autoincrement())`. The builder
-	// has no `autoincrement` preset, so the sequence default is spelled
-	// through `.defaultSql()`, which lowers to the same
-	// `{ kind: "function", expression }` column default PSL's
-	// `@default(autoincrement())` produces.
-	if (useNumberId) return 'field.column(type.Int()).id().defaultSql("autoincrement()")';
+	// `useNumberId` is PSL's `Int @id @default(autoincrement())`, with
+	// `autoincrement` imported from the contract builder (`.defaultSql()` is
+	// deprecated and removed at 8.0.0); both lower to the same column default.
+	if (useNumberId) return "field.column(type.Int()).id().default(autoincrement())";
 
 	// `useUUID` is the id counterpart for `advanced.database.generateId:
 	// "uuid"`. PSL's matching spelling is `@onCreate(uuid(7))` (see `schema-generator.ts`'s `resolveModels`), and
@@ -294,6 +302,11 @@ function idExpressionFor(useNumberId: boolean, useUUID: boolean): string {
 	// `text` for both FK constraints and equality, unlike `integer`/`text`.
 	if (useUUID) return "field.column(type.UuidString()).id().onCreate(gen.uuid(7))";
 
+	// A `text` id, like PSL's, for the reason `GenerateContractOptions.idGenerator` gives.
+	if (idGenerator) {
+		return `field.column(type.String()).id().onCreate(gen.${ID_GENERATOR_CALLS[idGenerator]})`;
+	}
+
 	return "field.column(type.String()).id()";
 }
 
@@ -303,6 +316,12 @@ export function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 	const usePlural = opts.usePlural ?? false;
 	const useNumberId = opts.useNumberId ?? false;
 	const useUUID = !useNumberId && (opts.useUUID ?? false);
+	const idGenerator = useNumberId || useUUID ? undefined : opts.idGenerator;
+	const namespace = opts.namespace === "public" ? undefined : opts.namespace;
+	// shortcut: a TS enum also needs an `enums` entry in the factory's return,
+	// which the merge path cannot splice, so merged/pasted models keep `String`;
+	// upgrade when typescript-contract-merge.ts learns to merge `enums`.
+	const useEnums = provider === "postgresql" && opts.existingSchema === undefined;
 
 	const keys = Object.keys(tables);
 	// Deterministic model order: Better Auth's own `order` first (user=1,
@@ -331,9 +350,9 @@ export function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 			fields: [
 				{
 					name: "id",
-					expression: idExpressionFor(useNumberId, useUUID),
+					expression: idExpressionFor(useNumberId, useUUID, idGenerator),
 					note:
-						useNumberId || useUUID
+						useNumberId || useUUID || idGenerator
 							? undefined
 							: "id is generated by Better Auth, not the database",
 				},
@@ -342,6 +361,8 @@ export function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 			foreignKeys: [],
 			indexes: [],
 			uniques: [],
+			enums: [],
+			namespace,
 		});
 	}
 
@@ -361,6 +382,13 @@ export function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 			const column = columnNameFor(fieldKey, attribute);
 			const base = baseExpressionFor(attribute, provider);
 			let expression = base.expression;
+			if (useEnums && Array.isArray(attribute.type)) {
+				// Same text enum as PSL's `enum X { @@type("pg/text@1") … }`.
+				const name = `${model.contractName}${column[0]!.toUpperCase()}${column.slice(1)}`;
+				model.enums.push({ name, members: enumMembersFor(attribute.type) });
+				expression = `field.namedType(${name})`;
+				base.note = undefined;
+			}
 
 			// The FK side of a relation. Better Auth types *every* foreign key
 			// as `string` because it never sees the column type; under
@@ -438,10 +466,12 @@ export function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 					)}, to: ${quote(targetColumn)} })`,
 				});
 
+				// A unique FK is a one-to-one, PSL's singular `Model?` back-reference.
+				const oneToOne = attribute.unique === true;
 				target.relations.push({
-					name: backRelationName(target, model.tableName, column),
+					name: backRelationName(target, model.tableName, column, oneToOne),
 					target: model.contractName,
-					expression: `rel.hasMany(${model.contractName}, { by: ${quote(
+					expression: `rel.${oneToOne ? "hasOne" : "hasMany"}(${model.contractName}, { by: ${quote(
 						column,
 					)} })`,
 				});
@@ -485,14 +515,16 @@ export function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
  * Names the `hasMany` back-relation on the referenced model. Two models can be
  * joined more than once (an audit table with `actorId` and `subjectId` both
  * pointing at `user`), so a collision falls back to including the FK column.
+ * A one-to-one (`hasOne`) back-relation is singular.
  */
 function backRelationName(
 	target: ResolvedModel,
 	referencingTableName: string,
 	fkColumn: string,
+	oneToOne = false,
 ): string {
 	const base = lowerFirst(referencingTableName);
-	const plural = base.endsWith("s") ? base : `${base}s`;
+	const plural = oneToOne || base.endsWith("s") ? base : `${base}s`;
 	const taken = new Set([
 		...target.fields.map((f) => f.name),
 		...target.relations.map((r) => r.name),
@@ -582,7 +614,12 @@ export function renderModelDeclaration(model: ResolvedModel, base: number): stri
 		targetName === model.contractName ? baseName : targetName;
 
 	const lines: string[] = [];
+	for (const e of model.enums) {
+		const members = e.members.map(([name, value]) => `member(${quote(name)}, ${quote(value)})`);
+		lines.push(`const ${e.name} = enumType(${quote(e.name)}, { codecId: "pg/text@1" }, ${members.join(", ")});`, "");
+	}
 	lines.push(`const ${baseName} = model(${quote(model.contractName)}, {`);
+	if (model.namespace) lines.push(`${INDENT}namespace: ${quote(model.namespace)},`);
 	lines.push(`${INDENT}fields: {`);
 	for (const field of model.fields) {
 		const note = field.note ? ` // ${field.note}` : "";
@@ -721,12 +758,24 @@ function existingModelNames(schema: string): Set<string> {
 /**
  * The import statement.
  *
- * Only `defineContract` is imported. The models are declared inside the
- * `defineContract(scaffold, factory)` factory, which hands them `field`,
- * `model`, `type`, `gen` and `rel` already composed with the target pack.
+ * `defineContract`, plus the module-level helpers the factory does not hand
+ * over: `autoincrement` and `enumType`/`member`. The models are declared
+ * inside the `defineContract(scaffold, factory)` factory, which hands them
+ * `field`, `model`, `type`, `gen` and `rel` already composed with the target pack.
  */
-function renderImport(provider: GenerateContractOptions["provider"]): string {
-	return `import { defineContract } from ${quote(builderModuleFor(provider))};`;
+function renderImport(
+	provider: GenerateContractOptions["provider"],
+	models: ResolvedModel[],
+): string {
+	const names = ["defineContract"];
+	if (usesAutoincrement(models)) names.unshift("autoincrement");
+	if (models.some((m) => m.enums.length > 0)) names.push("enumType", "member");
+	return `import { ${names.join(", ")} } from ${quote(builderModuleFor(provider))};`;
+}
+
+/** True when any field of these models defaults to `autoincrement()`. */
+export function usesAutoincrement(models: ResolvedModel[]): boolean {
+	return models.some((m) => m.fields.some((f) => f.expression.includes("autoincrement()")));
 }
 
 /** The factory's destructured helper list, narrowed to what the body uses. */
@@ -767,18 +816,25 @@ export function generateContractTypeScript(
 
 	if (opts.existingSchema === undefined) {
 		const parts: string[] = [HEADER, ""];
-		parts.push(renderImport(opts.provider), "");
-		// `{}` is the scaffold argument: every field on it (naming, namespaces,
+		parts.push(renderImport(opts.provider, models), "");
+		// The scaffold argument: every field on it (naming, namespaces,
 		// storageHash, entities…) is optional, and the two-argument overload is
-		// the only one that hands the factory the pack-composed helpers.
-		parts.push(`export const contract = defineContract({}, ${renderHelpers(models)} => {`);
+		// the only one that hands the factory the pack-composed helpers. A
+		// model's `namespace` must be one the scaffold declares.
+		const namespace = models[0]?.namespace;
+		const scaffold = namespace ? `{ namespaces: [${quote(namespace)}] }` : "{}";
+		parts.push(`export const contract = defineContract(${scaffold}, ${renderHelpers(models)} => {`);
 		for (const model of models) {
 			parts.push(renderModelDeclaration(model, 1), "");
 		}
+		const enumNames = models.flatMap((m) => m.enums.map((e) => e.name));
 		if (models.length === 0) {
 			parts.push(`${INDENT}return { models: {} };`);
 		} else {
 			parts.push(`${INDENT}return {`);
+			if (enumNames.length > 0) {
+				parts.push(`${INDENT}${INDENT}enums: { ${enumNames.join(", ")} },`);
+			}
 			parts.push(`${INDENT}${INDENT}models: {`);
 			for (const model of models) {
 				parts.push(renderMapEntry(model, 3));
@@ -824,6 +880,11 @@ export function generateContractTypeScript(
 		for (const line of renderMapEntry(model, 0).split("\n")) {
 			preamble.push(`//   ${line}`);
 		}
+	}
+	if (usesAutoincrement(missing)) {
+		preamble.push(
+			`//   and import \`autoincrement\` from ${quote(builderModuleFor(opts.provider))}.`,
+		);
 	}
 	preamble.push(
 		"//",

@@ -84,6 +84,13 @@ String ids are the default.
   time-ordered UUIDv7 ids: `@onCreate(uuid(7))` in PSL,
   `.onCreate(gen.uuid(7))` in TypeScript. See
   [internals](internals.md#uuid-ids) for details.
+- **The adapter's `idGenerator` option** (`"cuid2"`, `"ulid"`, `"nanoid"` or
+  `"ksuid"`) has the Prisma ORM mint ids instead of Better Auth:
+  `String @id @onCreate(ulid())` in PSL, `.onCreate(gen.ulid())` in
+  TypeScript (`cuid(2)` for cuid2). The column stays `text`, not the
+  fixed-width `Ulid`/`Cuid2` types, because Better Auth still writes some ids
+  itself (such as a 32-character verification id), so foreign keys stay
+  `String`. Leave `generateId` unset when using it.
 
 ## Plugin relations
 
@@ -102,12 +109,30 @@ plugins commonly use are handled specially:
 A relation to a model that isn't generated (a disabled plugin, for example)
 is left as a comment on the foreign-key column instead of a broken reference.
 
-## Enum fields
+A foreign key Better Auth marks `unique` is a one-to-one, so the referenced
+model gets a single optional back-relation (`profile Profile?` in PSL,
+`rel.hasOne(...)` in TypeScript) instead of a list.
 
-Enum-typed fields (Better Auth's `Array<LiteralString>`) are emitted as
-`String` with a `// one of: …` comment rather than a Prisma `enum`, because
-enum members must be bare identifiers and plugin values often contain
-hyphens and dots.
+## Field types
+
+- **`json`** is a `jsonb` column on PostgreSQL: `Json(storage: jsonb)` in PSL,
+  `type.Jsonb()` in TypeScript. (Bare `Json` is a `json` column, which has no
+  equality filter, index or unique.)
+- **Enum fields** (Better Auth's `Array<LiteralString>`) become a Prisma text
+  enum on PostgreSQL: a `text` column holding Better Auth's exact strings, plus
+  a CHECK constraint that the value is one of them. A value that isn't a valid
+  member name is stored verbatim under a sanitized name
+  (`pending_approval = "pending-approval"`). Equality, `in`, `contains` and
+  case-insensitive filters work as on any text column. On SQLite, and when
+  `generate` adds models to an existing TypeScript contract, they stay
+  `String` with a `// one of: …` comment.
+
+## Schema (namespace)
+
+When the adapter's `schema` option is anything other than `public`, the models
+go in that PostgreSQL schema: a `namespace auth { … }` block in PSL (enums
+stay top-level, as Prisma requires), or `namespaces: ["auth"]` on the scaffold
+plus `namespace: "auth"` on each `model(...)` in TypeScript.
 
 ## Calling the generator directly
 
