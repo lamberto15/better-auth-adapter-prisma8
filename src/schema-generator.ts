@@ -36,7 +36,9 @@ export interface GenerateContractOptions {
 	/**
 	 * Which SQL target the contract is for. Prisma Next configures the
 	 * provider in `prisma.config.ts`, not in the contract, so this only
-	 * changes *type* selection here (scalar lists and `Json` are Postgres-only).
+	 * changes *type* selection here (scalar lists are Postgres-only, and
+	 * MySQL/MariaDB strings are `varchar(191)` or `TEXT` — see
+	 * `isUnboundedText`).
 	 */
 	provider: "postgresql" | "sqlite" | "mysql" | "mariadb";
 	/** Mirrors `Prisma8AdapterConfig.usePlural`. @default false */
@@ -163,12 +165,35 @@ interface ResolvedModel {
 }
 
 /**
+ * MySQL/MariaDB only: whether a string column is `TEXT` instead of `String`'s
+ * default `varchar(191)`. MySQL cannot index `TEXT` (Prisma writes no prefix
+ * length, so `db migrate` fails) nor give it a literal default, so — like
+ * Better Auth's own MySQL migrations — only a string that no key, index,
+ * sort or default touches is `TEXT`, which holds the values longer than 191
+ * characters (tokens, user agents, URLs). `indexed` is membership in one of
+ * the table's composite indexes.
+ */
+export function isUnboundedText(
+	field: DBFieldAttribute,
+	provider: GenerateContractOptions["provider"],
+	indexed: boolean,
+): boolean {
+	const literalDefault =
+		field.defaultValue !== undefined && typeof field.defaultValue !== "function";
+	return (
+		(provider === "mysql" || provider === "mariadb") &&
+		!(indexed || field.unique || field.index || field.references || field.sortable || literalDefault)
+	);
+}
+
+/**
  * The Prisma scalar for a Better Auth field type, plus an optional note when
  * the provider forces a lossy choice.
  */
 function scalarTypeFor(
 	field: DBFieldAttribute,
 	provider: GenerateContractOptions["provider"],
+	indexed: boolean,
 ): { type: string; note?: string; isList: boolean } {
 	const type = field.type;
 
@@ -186,9 +211,10 @@ function scalarTypeFor(
 		};
 	}
 
+	const text = provider === "mysql" || provider === "mariadb" ? "String(storage: text)" : "String";
 	switch (type) {
 		case "string":
-			return { type: "String", isList: false };
+			return { type: isUnboundedText(field, provider, indexed) ? text : "String", isList: false };
 		case "number":
 			return { type: field.bigint ? "BigInt" : "Int", isList: false };
 		case "boolean":
@@ -196,16 +222,9 @@ function scalarTypeFor(
 		case "date":
 			return { type: "DateTime", isList: false };
 		case "json":
-			// SQLite has no first-class Json in the Prisma Next type system;
-			// store the serialized document as TEXT instead of emitting a type
-			// the contract can't satisfy.
-			return provider === "postgresql"
-				? { type: "Json", isList: false }
-				: {
-						type: "String",
-						note: "json — SQLite has no native Json type; stored as serialized TEXT",
-						isList: false,
-					};
+			// A convenience type on every SQL target: `json` on Postgres and
+			// MySQL/MariaDB, JSON text on SQLite.
+			return { type: "Json", isList: false };
 		case "string[]":
 		case "number[]": {
 			const element = type === "string[]" ? "String" : "Int";
@@ -213,8 +232,8 @@ function scalarTypeFor(
 			return provider === "postgresql"
 				? { type: `${element}[]`, isList: true }
 				: {
-						type: "String",
-						note: `${type} — SQLite has no scalar lists; stored as a serialized TEXT value`,
+						type: text,
+						note: `${type} — ${provider} has no scalar lists; stored as a serialized TEXT value`,
 						isList: false,
 					};
 		}
@@ -335,6 +354,7 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 		if (!model) continue;
 		const table = tables[key]!;
 		const fieldIndexes: string[] = [];
+		const inCompositeIndex = new Set((table.indexes ?? []).flatMap((index) => index.fields));
 		const relationFields: EmittedField[] = [];
 
 		// Prisma requires an explicit `@relation("Name", ...)` — matched on
@@ -362,7 +382,7 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 
 		for (const [fieldKey, field] of Object.entries(table.fields)) {
 			const column = columnNameFor(fieldKey, field);
-			const scalar = scalarTypeFor(field, provider);
+			const scalar = scalarTypeFor(field, provider, inCompositeIndex.has(fieldKey));
 			const attributes: string[] = [];
 
 			// Prisma rejects an optional scalar list (`String[]?`), so the `?`

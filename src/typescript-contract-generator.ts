@@ -1,5 +1,5 @@
 import type { DBFieldAttribute, DBTableIndex } from "@better-auth/core/db";
-import type { GenerateContractOptions } from "./schema-generator";
+import { type GenerateContractOptions, isUnboundedText } from "./schema-generator";
 
 /**
  * Emits a Prisma 8 **TypeScript** data contract (`contract.ts`), the sibling
@@ -27,14 +27,11 @@ export const DEFAULT_TS_CONTRACT_PATH = "prisma/contract.ts";
  * family pack) but the `type` constructors are target-derived, so the import has
  * to match the provider.
  *
- * Only the Postgres builder is verified against installed types here — it is
- * the one this repo depends on. The SQLite specifier follows Prisma's own
- * package naming.
+ * Every façade is a dev dependency, and each generated contract is
+ * type-checked and built against its own builder in the tests.
  */
 function builderModuleFor(provider: GenerateContractOptions["provider"]): string {
-	return provider === "sqlite"
-		? "@prisma/orm-sqlite/contract-builder"
-		: "@prisma/orm-postgres/contract-builder";
+	return `@prisma/orm-${provider === "postgresql" ? "postgres" : provider}/contract-builder`;
 }
 
 /**
@@ -167,8 +164,14 @@ export interface ResolvedModel {
 function baseExpressionFor(
 	field: DBFieldAttribute,
 	provider: GenerateContractOptions["provider"],
+	indexed: boolean,
 ): { expression: string; note?: string; isList: boolean } {
 	const type = field.type;
+	// MySQL/MariaDB's `String` is a `varchar(191)`; see `isUnboundedText`.
+	const text =
+		provider === "mysql" || provider === "mariadb"
+			? 'field.column(type.String({ storage: "text" }))'
+			: "field.column(type.String())";
 
 	// `Array<LiteralString>` — a string-literal union. Emitted as a plain text
 	// column for the same reason the PSL generator refuses to synthesize an
@@ -184,7 +187,10 @@ function baseExpressionFor(
 
 	switch (type) {
 		case "string":
-			return { expression: "field.column(type.String())", isList: false };
+			return {
+				expression: isUnboundedText(field, provider, indexed) ? text : "field.column(type.String())",
+				isList: false,
+			};
 		case "number":
 			return {
 				expression: field.bigint ? "field.column(type.BigInt())" : "field.column(type.Int())",
@@ -196,7 +202,7 @@ function baseExpressionFor(
 			// `onUpdate` is documented as a database-level on-update trigger,
 			// which is `now` on both create and update, PSL's
 			// `DateTime @onCreate(now()) @onUpdate(now())`.
-			if (field.onUpdate && provider === "postgresql") {
+			if (field.onUpdate) {
 				return {
 					expression:
 						"field.column(type.DateTime()).onCreate(gen.now()).onUpdate(gen.now())",
@@ -208,11 +214,7 @@ function baseExpressionFor(
 		case "json":
 			return provider === "postgresql"
 				? { expression: "field.column(type.Jsonb())", isList: false }
-				: {
-						expression: "field.column(type.String())",
-						note: "json — SQLite has no native Json type; stored as serialized TEXT",
-						isList: false,
-					};
+				: { expression: "field.column(type.Json())", isList: false };
 		case "string[]":
 		case "number[]": {
 			// `.many()` on the scalar field builder is the array modifier; like
@@ -221,8 +223,8 @@ function baseExpressionFor(
 			return provider === "postgresql"
 				? { expression: `${element}.many()`, isList: true }
 				: {
-						expression: "field.column(type.String())",
-						note: `${type} — SQLite has no scalar lists; stored as a serialized TEXT value`,
+						expression: text,
+						note: `${type} — ${provider} has no scalar lists; stored as a serialized TEXT value`,
 						isList: false,
 					};
 		}
@@ -356,10 +358,11 @@ export function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 		if (!model) continue;
 		const table = tables[key]!;
 		const fieldIndexes: EmittedIndex[] = [];
+		const inCompositeIndex = new Set((table.indexes ?? []).flatMap((index) => index.fields));
 
 		for (const [fieldKey, attribute] of Object.entries(table.fields)) {
 			const column = columnNameFor(fieldKey, attribute);
-			const base = baseExpressionFor(attribute, provider);
+			const base = baseExpressionFor(attribute, provider, inCompositeIndex.has(fieldKey));
 			let expression = base.expression;
 
 			// The FK side of a relation. Better Auth types *every* foreign key
