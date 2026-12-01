@@ -68,17 +68,20 @@ so plugins can't open nested transactions.
 With `advanced.database.joins: false` (the default), Better Auth resolves
 joins itself with one extra query per joined model **for every row**.
 
-With `joins: true`, this adapter fetches each joined model in **one** extra
-query for all rows at once (`.where(f => f.to.in([...]))`) and groups the
-results in memory. An N-row `findMany` goes from `1 + N` queries to
-`1 + (number of joined models)`.
+With `joins: true`, when `db.contract` declares a relation on the same
+columns as Better Auth's join (and with a matching to-one / to-many shape),
+the adapter loads it with `.include(...)`, which Prisma runs in the **same**
+SQL statement as the base read, with a to-many `limit` applied per row in
+SQL. Generated contracts declare both sides of every reference, but their
+back-relation is always a list, so a one-to-one join from the parent to a
+unique foreign key uses the fallback below.
 
-It isn't a single SQL `JOIN`: the adapter only sees the column pair Better
-Auth resolved, not the contract's declared relations. A to-many join with a
-per-row `limit` is trimmed in memory, so it may fetch more rows than a real
-`JOIN` would. It still removes the per-row query cost, which is what the
-option exists for. The conformance suite's `joins` tests and dedicated unit
-tests check that each join is a single batched `.in(...)` query.
+Any other join (e.g. a hand-written contract without relations) falls back
+to **one** extra query per joined model for all rows at once
+(`.where(f => f.to.in([...]))`), grouped in memory, with a to-many `limit`
+trimmed in memory. An N-row `findMany` still goes from `1 + N` queries to
+`1 + (number of joined models)`. The conformance suite's `joins` tests run
+through both paths, and unit tests check each one.
 
 ## Dates and `Temporal`
 

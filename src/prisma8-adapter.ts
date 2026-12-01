@@ -103,6 +103,15 @@ export interface PrismaNextOrmCollection {
 	take?(count: number): PrismaNextOrmCollection;
 	skip?(count: number): PrismaNextOrmCollection;
 	/**
+	 * Eager-loads a relation the contract declares, in the same statement on
+	 * Postgres. Optional: without it, joins fall back to one batched query
+	 * per joined model (see `loadJoins`).
+	 */
+	include?(
+		relation: string,
+		refine?: (branch: PrismaNextOrmCollection) => PrismaNextOrmCollection,
+	): PrismaNextOrmCollection;
+	/**
 	 * Resolves to every matching row. The runtime returns an
 	 * `AsyncIterableResult`, which is awaitable to an array — that is the only
 	 * mode this adapter uses. Note a result may be consumed once per mode:
@@ -179,6 +188,13 @@ export interface PrismaNextDb {
 	 * Optional because the adapter degrades gracefully when it is absent.
 	 */
 	transaction?: unknown;
+}
+
+/** A relation as `db.contract` declares it in the domain model (`domain.namespaces.<ns>.models.<Model>.relations`). */
+interface ContractRelation {
+	to?: { namespace?: string; model?: string };
+	cardinality?: string;
+	on?: { localFields?: readonly string[]; targetFields?: readonly string[] };
 }
 
 export interface Prisma8AdapterConfig {
@@ -364,6 +380,14 @@ function withDateConversion(
 		offset: (count) => wrap(query.offset(count)),
 		...(query.take ? { take: (count: number) => wrap(query.take!(count)) } : {}),
 		...(query.skip ? { skip: (count: number) => wrap(query.skip!(count)) } : {}),
+		...(query.include
+			? {
+					include: (
+						relation: string,
+						refine?: (branch: PrismaNextOrmCollection) => PrismaNextOrmCollection,
+					) => wrap(query.include!(relation, refine)),
+				}
+			: {}),
 		all: async () => (await query.all()).map((row) => fromStorageRow(row)),
 		first: async (filter) => {
 			const row = await query.first(filter);
@@ -469,7 +493,15 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 				domain?: {
 					namespaces?: Record<
 						string,
-						{ models?: Record<string, { fields?: Record<string, { type?: { codecId?: string } }> }> }
+						{
+							models?: Record<
+								string,
+								{
+									fields?: Record<string, { type?: { codecId?: string } }>;
+									relations?: Record<string, ContractRelation>;
+								}
+							>;
+						}
 					>;
 				};
 			};
@@ -481,6 +513,33 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 		if (!contractModels) return true;
 		const codecId = contractModels[toContractModelName(model)]?.fields?.[field]?.type?.codecId;
 		return codecId !== undefined && /^pg\/timestamp(tz)?-temporal@/.test(codecId);
+	};
+
+	/**
+	 * The name of the relation `model` declares in the contract that is exactly
+	 * Better Auth's join to `joinModel`: same single-column pair, same
+	 * namespace, and a cardinality whose result shape matches (an object for
+	 * `one-to-one`, an array otherwise). Relations are matched by shape, not
+	 * by name, because generated and hand-written contracts name them freely.
+	 */
+	const relationFor = (
+		model: string,
+		joinModel: string,
+		on: { from: string; to: string },
+		oneToOne: boolean,
+	): string | undefined => {
+		const relations = contractModels?.[toContractModelName(model)]?.relations ?? {};
+		const cardinalities = oneToOne ? ["1:1", "N:1"] : ["1:N"];
+		return Object.entries(relations).find(
+			([, relation]) =>
+				relation.to?.model === toContractModelName(joinModel) &&
+				(relation.to.namespace ?? schemaNamespace) === schemaNamespace &&
+				cardinalities.includes(relation.cardinality ?? "") &&
+				relation.on?.localFields?.length === 1 &&
+				relation.on.localFields[0] === on.from &&
+				relation.on.targetFields?.length === 1 &&
+				relation.on.targetFields[0] === on.to,
+		)?.[0];
 	};
 
 	/**
@@ -520,10 +579,13 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 			/**
 			 * Run `body` with transactional isolation where that is possible.
 			 *
-			 * - Already inside a `db.transaction(...)`: reuse it. Opening a
-			 *   nested transaction would either deadlock or silently become a
-			 *   savepoint, and the enclosing transaction already provides the
-			 *   isolation these helpers need.
+			 * - Already inside a `db.transaction(...)`: reuse it rather than
+			 *   open a savepoint (`tx.transaction(...)`, which Prisma has had
+			 *   since 8.0.0-rc.25). Better Auth flattens nested transactions
+			 *   itself — `runWithTransaction` just calls the inner callback
+			 *   when one is already active, so an inner failure fails the
+			 *   whole unit — and the enclosing transaction already provides
+			 *   the isolation these helpers need.
 			 * - Otherwise open one, *regardless of `config.transaction`*: that
 			 *   flag is about grouping multiple adapter calls, whereas the
 			 *   read-then-guarded-write helpers below are only correct when
@@ -879,7 +941,9 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 			 * `transformOutput` expects (`modelName in data` checks the same
 			 * key `join` was passed in under).
 			 *
-			 * This only runs when `options.advanced.database.joins` is on —
+			 * The fallback for joins `includeJoins` cannot express as a
+			 * contract relation (e.g. a hand-written contract without
+			 * relations). It only runs when `options.advanced.database.joins` is on —
 			 * otherwise the factory never forwards `join` to this adapter at
 			 * all, and instead resolves it itself with `handleFallbackJoin`,
 			 * one query per base row per joined model. That per-row fallback
@@ -958,6 +1022,52 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 				}
 			};
 
+			/**
+			 * Adds every join the contract declares a matching relation for
+			 * to `query` as an `.include(...)`, which Prisma runs in the same
+			 * SQL statement as the base read on Postgres, with a to-many
+			 * `limit` applied per base row in SQL. `attach` then moves each
+			 * included relation onto its `join` key and resolves whatever is
+			 * left through `loadJoins`.
+			 */
+			const includeJoins = (
+				model: string,
+				query: PrismaNextOrmCollection,
+				join: JoinConfig | undefined,
+			) => {
+				const included: Array<{ joinKey: string; relation: string; oneToOne: boolean }> = [];
+				const rest: JoinConfig = {};
+				for (const [joinKey, joinConfig] of Object.entries(join ?? {})) {
+					const oneToOne = joinConfig.relation === "one-to-one";
+					const relation = query.include
+						? relationFor(model, joinKey, joinConfig.on, oneToOne)
+						: undefined;
+					if (!relation) {
+						rest[joinKey] = joinConfig;
+						continue;
+					}
+					query = query.include!(
+						relation,
+						oneToOne ? undefined : (branch) => applyTake(branch, joinConfig.limit ?? 100),
+					);
+					included.push({ joinKey, relation, oneToOne });
+				}
+				const attach = async (rows: Record<string, unknown>[]): Promise<void> => {
+					for (const row of rows) {
+						for (const { joinKey, relation, oneToOne } of included) {
+							const value = row[relation];
+							delete row[relation];
+							// Nested rows skip `withDateConversion`'s shallow walk.
+							row[joinKey] = oneToOne
+								? fromStorageRow(value ?? null)
+								: ((value ?? []) as Record<string, unknown>[]).map((r) => fromStorageRow(r));
+						}
+					}
+					await loadJoins(model, rows, rest);
+				};
+				return { query, attach };
+			};
+
 			return {
 				async create<T extends Record<string, any>>({
 					model,
@@ -1007,10 +1117,9 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 						if (select && select.length > 0) {
 							query = query.select(...toColumnNames(model, select));
 						}
-						const row = (await query.first()) as Record<string, unknown> | null;
-						if (row && join && Object.keys(join).length > 0) {
-							await loadJoins(model, [row], join);
-						}
+						const joins = includeJoins(model, query, join);
+						const row = (await joins.query.first()) as Record<string, unknown> | null;
+						if (row) await joins.attach([row]);
 						return row as T | null;
 					});
 				},
@@ -1048,10 +1157,9 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 						// treated as "unbounded".
 						if (Number.isFinite(limit) && limit >= 0) query = applyTake(query, limit);
 						if (typeof offset === "number" && offset > 0) query = applySkip(query, offset);
-						const rows = (await query.all()) as Record<string, unknown>[];
-						if (join && Object.keys(join).length > 0) {
-							await loadJoins(model, rows, join);
-						}
+						const joins = includeJoins(model, query, join);
+						const rows = (await joins.query.all()) as Record<string, unknown>[];
+						await joins.attach(rows);
 						return rows as T[];
 					});
 				},

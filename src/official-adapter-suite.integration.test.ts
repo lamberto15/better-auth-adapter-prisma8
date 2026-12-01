@@ -268,7 +268,7 @@ async function runLiveSuite(url: string) {
 
 	/** The matching Prisma Next contract for the same resolved schema. */
 	const buildContract = (tables: Record<string, any>, mode: IdMode) =>
-		defineContract({}, ({ field, model, type, gen }) => {
+		defineContract({}, ({ field, model, type, gen, rel }) => {
 			const idField = () => {
 				if (mode === "serial") return field.column(type.Int()).id();
 				if (mode === "uuid") return field.column(type.UuidString()).id().onCreate(gen.uuid(7));
@@ -319,11 +319,36 @@ async function runLiveSuite(url: string) {
 				models[name] = model(name, { fields }).sql({ table: table.modelName });
 			}
 
-			// No `rel.*` declarations: Better Auth's factory resolves joins
-			// itself with follow-up queries (`handleFallbackJoin`) unless
-			// `advanced.database.joins` is on, and this adapter does not
-			// implement native joins — so the ORM's own relation graph is
-			// never consulted.
+			// Both sides of every reference, so the joins suite runs through
+			// the adapter's `.include(...)` path; it matches relations by
+			// columns, so the names only need to be unique. A back-relation
+			// keys on the parent's `id`, so a join on a reference to another
+			// column (the renamed-`email` join test) stays on the batched
+			// fallback, which keeps that path covered live too.
+			const relations: Record<string, Record<string, any>> = {};
+			for (const table of Object.values<any>(tables)) {
+				const child = pascal(table.modelName);
+				for (const [key, attribute] of Object.entries<any>(table.fields)) {
+					const target = tables[attribute.references?.model];
+					if (!target) continue;
+					const parent = pascal(target.modelName);
+					const column = columnOf(key, attribute);
+					const targetColumn =
+						attribute.references.field === "id"
+							? "id"
+							: columnOf(attribute.references.field, target.fields[attribute.references.field] ?? {});
+					(relations[child] ??= {})[`rel_${column}`] = rel.belongsTo(models[parent], {
+						from: column,
+						to: targetColumn,
+					});
+					(relations[parent] ??= {})[`rel_${child}_${column}`] = attribute.unique
+						? rel.hasOne(models[child], { by: column })
+						: rel.hasMany(models[child], { by: column });
+				}
+			}
+			for (const [name, declared] of Object.entries(relations)) {
+				models[name] = models[name].relations(declared);
+			}
 			return { models };
 		});
 
