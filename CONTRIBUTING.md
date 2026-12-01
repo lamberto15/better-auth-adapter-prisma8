@@ -37,8 +37,8 @@ transactions must also pass the
 ## Running the conformance suite
 
 `src/official-adapter-suite.integration.test.ts` runs Better Auth's official
-adapter conformance suite against a real PostgreSQL. It's skipped unless
-`LIVE_PG_URL` is set, so `pnpm test` passes without a database.
+adapter conformance suite against a real database. It's skipped unless
+`LIVE_PG_URL` (or one of the variables below) is set, so `pnpm test` passes without a database.
 
 Use a **local** database. The suite runs about ten thousand statements one
 after another: seconds against a local database, but it can take hours
@@ -50,6 +50,16 @@ then point `LIVE_PG_URL` at it:
 ```bash
 docker run -d --name ba-pg -e POSTGRES_HOST_AUTH_METHOD=trust -p 55432:5432 postgres:16-alpine
 LIVE_PG_URL="postgresql://postgres@127.0.0.1:55432/postgres" pnpm test
+```
+
+The same suite runs on SQLite (a temporary file), MySQL and MariaDB:
+
+```bash
+LIVE_SQLITE=1 pnpm test
+docker run -d --name ba-mysql -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=ba -p 33061:3306 mysql:8.4
+LIVE_MYSQL_URL="mysql://root@127.0.0.1:33061/ba" pnpm test
+docker run -d --name ba-mariadb -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes -e MARIADB_DATABASE=ba -p 33062:3306 mariadb:11
+LIVE_MARIADB_URL="mariadb://root@127.0.0.1:33062/ba" pnpm test
 ```
 
 The test fixture rebuilds both the database tables and the Prisma contract

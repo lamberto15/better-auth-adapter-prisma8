@@ -15,7 +15,8 @@ A [Better Auth](https://better-auth.com) database adapter for **Prisma 8**
   `@better-auth/cli generate`, and adds to an existing contract without
   overwriting your own models.
 - Passes Better Auth's official adapter test suite in full, with nothing
-  skipped, against a real PostgreSQL database on every change.
+  skipped, against real PostgreSQL, SQLite, MySQL and MariaDB databases on
+  every change.
 
 ## Install
 
@@ -25,8 +26,12 @@ pnpm add better-auth-adapter-prisma8
 
 `@better-auth/core` and `@prisma/orm-postgres` (8.0.0-rc.21 or later) are peer
 dependencies, which a Prisma 8 PostgreSQL app already has, along with `pg`,
-which Prisma 8 requires. `typescript` is an optional peer
-dependency, needed only if your contract is written in TypeScript.
+which Prisma 8 requires. On SQLite, MySQL or MariaDB, also install that
+database's façade, `@prisma/orm-sqlite`, `@prisma/orm-mysql` or
+`@prisma/orm-mariadb` (8.0.0-rc.25 or later); `@prisma/orm-postgres` is still
+needed, for its database-independent query helpers. `typescript` is an
+optional peer dependency, needed only if your contract is written in
+TypeScript.
 
 ## Quick start
 
@@ -47,8 +52,8 @@ export const auth = betterAuth({
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `provider` | `"postgresql" \| "sqlite"` | *required* | The database your Prisma client uses. Use `"postgresql"`; see [Limitations](#limitations). |
-| `schema` | `string` | `"public"` | The PostgreSQL schema your auth models live in (`db.orm.<schema>.<Model>`). |
+| `provider` | `"postgresql" \| "sqlite" \| "mysql" \| "mariadb"` | *required* | The Prisma 8 façade your client comes from. |
+| `schema` | `string` | `"public"` | The PostgreSQL schema your auth models live in (`db.orm.<schema>.<Model>`). Ignored elsewhere: those clients are flat (`db.orm.<Model>`). |
 | `transaction` | `boolean` | `false` | Run Better Auth's multi-step writes in a real database transaction. **Recommended: `true`.** |
 | `usePlural` | `boolean` | `false` | Set if your model/table names are plural. |
 | `debugLogs` | `DBAdapterDebugLogOption` | `false` | Passed through to Better Auth's adapter debug logging. |
@@ -86,8 +91,14 @@ database transaction and roll back together on error.
 
 ## Limitations
 
-- **PostgreSQL only.** `provider: "sqlite"` exists for when Prisma 8 adds
-  SQLite, but it's untested until then. MongoDB isn't supported.
+- **PostgreSQL, SQLite, MySQL 8.4+ and MariaDB 10.11+.** MongoDB isn't
+  supported.
+- **No array columns outside PostgreSQL.** `string[]`/`number[]` fields are
+  stored as JSON text. On MySQL/MariaDB, a string column that is not a key,
+  indexed, sortable or defaulted is `TEXT`; the rest are `varchar(191)`.
+- **Case-insensitive matching is ASCII-only on SQLite** (its `LIKE`). On
+  MySQL/MariaDB, case-sensitive comparisons are byte-exact whatever the
+  column's collation.
 - **Migrations go through Prisma.** Use `generate` plus Prisma's own
   migration commands; Better Auth's built-in migrate command isn't supported.
 - **Joins are batched, not a single SQL `JOIN`.** With

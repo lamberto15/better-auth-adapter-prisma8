@@ -40,6 +40,9 @@
 		"auth",
 		"authentication",
 		"postgresql",
+		"sqlite",
+		"mysql",
+		"mariadb",
 		"typescript"
 	],
 	"engines": {
@@ -63,10 +66,22 @@
 	},
 	"peerDependencies": {
 		"@better-auth/core": "^1.7.2",
+		"@prisma/orm-mariadb": "^8.0.0-rc.25",
+		"@prisma/orm-mysql": "^8.0.0-rc.25",
 		"@prisma/orm-postgres": "^8.0.0-rc.21",
+		"@prisma/orm-sqlite": "^8.0.0-rc.25",
 		"typescript": "^6.0.0"
 	},
 	"peerDependenciesMeta": {
+		"@prisma/orm-mariadb": {
+			"optional": true
+		},
+		"@prisma/orm-mysql": {
+			"optional": true
+		},
+		"@prisma/orm-sqlite": {
+			"optional": true
+		},
 		"typescript": {
 			"optional": true
 		}
