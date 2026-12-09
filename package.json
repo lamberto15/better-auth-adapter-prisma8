@@ -63,7 +63,7 @@
 		"release": "pnpm run build && changeset publish"
 	},
 	"dependencies": {
-		"@babel/parser": "^7.29.15",
+		"@babel/parser": "^8.1.5",
 		"@js-temporal/polyfill": "^0.5.1"
 	},
 	"peerDependencies": {
