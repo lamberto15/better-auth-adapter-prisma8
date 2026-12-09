@@ -102,7 +102,7 @@
 		"@prisma/orm-mongo": "8.0.0-rc.25",
 		"@prisma/orm-mysql": "8.0.0-rc.25",
 		"@prisma/orm-postgres": "8.0.0-rc.25",
-		"@prisma/orm-sqlite": "8.0.0-rc.25",
+		"@prisma/orm-sqlite": "8.0.0-rc.28",
 		"@types/node": "^26.6.11",
 		"@types/pg": "^8.23.1",
 		"@vitest/coverage-v8": "^5.1.2",
