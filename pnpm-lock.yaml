@@ -46,8 +46,8 @@ importers:
         specifier: 8.0.0-rc.25
         version: 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(mongodb@7.9.1)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
       '@prisma/orm-mysql':
-        specifier: 8.0.0-rc.25
-        version: 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+        specifier: 8.0.0-rc.28
+        version: 8.0.0-rc.28(9aeff662c2ee92504450eb28e888cd92)
       '@prisma/orm-postgres':
         specifier: 8.0.0-rc.25
         version: 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@types/pg@8.23.1)(magicast@0.5.5)(pg@8.23.1)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -578,8 +578,26 @@ packages:
       typescript:
         optional: true
 
+  '@prisma/orm-family-sql@8.0.0-rc.28':
+    resolution: {integrity: sha512-5/bR+cREch3///KetNtFQUidkPqmHiZO9oi3H141lZzpfkJZIBX/ISm5MLOzt17ia8Rhg/YtKO6JLEshTzgxpw==}
+    peerDependencies:
+      '@prisma/orm-framework': 8.0.0-rc.28
+      '@prisma/orm-toolchain': 8.0.0-rc.28
+      typescript: '>=5.9'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
   '@prisma/orm-framework@8.0.0-rc.25':
     resolution: {integrity: sha512-i8NuQpAYqhh5sqEQvPqw3wvQlAgqLr0qusd+cYyGUC2NMa/BLC2KkyvMg+gdCo9UOO35gZUORwLpPbXJVpVVwg==}
+    peerDependencies:
+      typescript: '>=5.9'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
+  '@prisma/orm-framework@8.0.0-rc.28':
+    resolution: {integrity: sha512-T2QKNU+Aed/+2wG0WP91FIcTNZL3E0WzhaHd3T+q0CgCJ6B6h13wzItwdWXrVAEsJY5eyB1BkHPeoO2IrLgD5g==}
     peerDependencies:
       typescript: '>=5.9'
     peerDependenciesMeta:
@@ -608,6 +626,19 @@ packages:
   '@prisma/orm-mysql@8.0.0-rc.25':
     resolution: {integrity: sha512-My4gmSjQNxUspa+iwWnTBrf57BvhDQ3F5Heyjbtc9TBa5iecU1I0zcU1x0FUgIxBhPc+BByiEKsOZ32tsNygHQ==}
     peerDependencies:
+      temporal-polyfill: ^1.0.8
+      typescript: '>=5.9'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
+  '@prisma/orm-mysql@8.0.0-rc.28':
+    resolution: {integrity: sha512-8U+Yg03JxL8qT2MWXfnk5D5mO4e98fRarC+Of3/1Uw9tjww3piUv3n4YJ3UBeHJqDjFxyGHAZbR6WGnTZAQgkw==}
+    peerDependencies:
+      '@prisma/orm-family-sql': 8.0.0-rc.28
+      '@prisma/orm-framework': 8.0.0-rc.28
+      '@prisma/orm-target-mysql': 8.0.0-rc.28
+      '@prisma/orm-toolchain': 8.0.0-rc.28
       temporal-polyfill: ^1.0.8
       typescript: '>=5.9'
     peerDependenciesMeta:
@@ -662,6 +693,18 @@ packages:
       typescript:
         optional: true
 
+  '@prisma/orm-target-mysql@8.0.0-rc.28':
+    resolution: {integrity: sha512-Kdr3lk4K8FgnPWTEFuV5WHqAQuSvIl8YiZLR+/xpM8czZEGjV0IlT7BuMsKL6MQiYM1LzSmKtmj0KxaiKpbGBA==}
+    peerDependencies:
+      '@prisma/orm-family-sql': 8.0.0-rc.28
+      '@prisma/orm-framework': 8.0.0-rc.28
+      '@prisma/orm-toolchain': 8.0.0-rc.28
+      temporal-polyfill: ^1.0.8
+      typescript: '>=5.9'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
   '@prisma/orm-target-postgres@8.0.0-rc.25':
     resolution: {integrity: sha512-QVbeG2YGSBASYxqwvxcIzd7MC0hHb4E7eziajmHqi6p0XbsE7rXhxk5O0boA1EvslgYo8gHrwqzY1ha/3qRcNw==}
     peerDependencies:
@@ -692,6 +735,16 @@ packages:
       typescript:
         optional: true
       vite:
+        optional: true
+
+  '@prisma/orm-toolchain@8.0.0-rc.28':
+    resolution: {integrity: sha512-ptt37k9GWFQ224G4T5XhLsP4amWKcNvllC2gmnD6KPbSvjUeYgbb2sM8x92sXvx/y/Pjqhnufluhsg8lsnOLxg==}
+    peerDependencies:
+      '@prisma/cli-engine': 0.10.4
+      '@prisma/orm-framework': 8.0.0-rc.28
+      typescript: '>=5.9'
+    peerDependenciesMeta:
+      typescript:
         optional: true
 
   '@quansync/fs@1.1.0':
@@ -1071,6 +1124,10 @@ packages:
 
   '@vercel/detect-agent@1.2.5':
     resolution: {integrity: sha512-0krENrjuitlW8s6TJu0MlqCevyCU7K7JK63jZAf7xZ6n17tx+vUEwzHT3sTxawtwZxaW21hu+oFUpoOrm49FsQ==}
+    engines: {node: '>=14'}
+
+  '@vercel/detect-agent@1.2.7':
+    resolution: {integrity: sha512-5tWaC9V+u4SHcSMKBz9FQb3Dhl/1A2lQ6QqHovu8uQeb8dTyjEevpJMANm/uQEn/usYB63fpdjWYjkJ8/bGtjA==}
     engines: {node: '>=14'}
 
   '@vercel/nft@1.11.16':
@@ -1943,6 +2000,11 @@ packages:
 
   prettier@3.10.1:
     resolution: {integrity: sha512-70vp3ZUYoPlFbF9uiTdXHUUCGEIp7d4+6p+8DYbkm2jP7x/3i/paXVF6dopSI3zd/CEitrZN1rc4i85xWmmXlg==}
+    engines: {node: '>=14'}
+    hasBin: true
+
+  prettier@3.10.2:
+    resolution: {integrity: sha512-VQGIFOC0JNYLvfT57+Tre9wvgpc1Njx0JcnTDwRD6IFQGPTfPMghvi2A7gSwa/I0emKTK4KpBIN4mWYHyCDNDQ==}
     engines: {node: '>=14'}
     hasBin: true
 
@@ -2865,7 +2927,31 @@ snapshots:
       - typanion
       - vite
 
+  '@prisma/orm-family-sql@8.0.0-rc.28(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(typescript@7.0.2)':
+    dependencies:
+      '@prisma/orm-framework': 8.0.0-rc.28(typescript@7.0.2)
+      '@prisma/orm-toolchain': 8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2)
+      '@standard-schema/spec': 1.1.0
+      arktype: 2.2.10
+      pathe: 2.0.3
+      pluralize: 8.0.0
+      tinyglobby: 0.2.17
+      ts-toolbelt: 9.6.0
+    optionalDependencies:
+      typescript: 7.0.2
+
   '@prisma/orm-framework@8.0.0-rc.25(typescript@7.0.2)':
+    dependencies:
+      '@standard-schema/spec': 1.1.0
+      arktype: 2.2.10
+      pathe: 2.0.3
+      temporal-spec: 1.0.1
+      tinyglobby: 0.2.17
+      uniku: 0.6.0
+    optionalDependencies:
+      typescript: 7.0.2
+
+  '@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2)':
     dependencies:
       '@standard-schema/spec': 1.1.0
       arktype: 2.2.10
@@ -2938,6 +3024,19 @@ snapshots:
       - magicast
       - typanion
       - vite
+
+  '@prisma/orm-mysql@8.0.0-rc.28(9aeff662c2ee92504450eb28e888cd92)':
+    dependencies:
+      '@prisma/orm-family-sql': 8.0.0-rc.28(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(typescript@7.0.2)
+      '@prisma/orm-framework': 8.0.0-rc.28(typescript@7.0.2)
+      '@prisma/orm-target-mysql': 8.0.0-rc.28(@prisma/orm-family-sql@8.0.0-rc.28(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(typescript@7.0.2))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(temporal-polyfill@1.0.9)(typescript@7.0.2)
+      '@prisma/orm-toolchain': 8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2)
+      arktype: 2.2.10
+      pathe: 2.0.3
+      temporal-polyfill: 1.0.9
+      temporal-spec: 1.0.1
+    optionalDependencies:
+      typescript: 7.0.2
 
   '@prisma/orm-postgres@8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@types/pg@8.23.1)(magicast@0.5.5)(pg@8.23.1)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
     dependencies:
@@ -3038,6 +3137,19 @@ snapshots:
       - typanion
       - vite
 
+  '@prisma/orm-target-mysql@8.0.0-rc.28(@prisma/orm-family-sql@8.0.0-rc.28(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(typescript@7.0.2))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(temporal-polyfill@1.0.9)(typescript@7.0.2)':
+    dependencies:
+      '@prisma/orm-family-sql': 8.0.0-rc.28(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(typescript@7.0.2)
+      '@prisma/orm-framework': 8.0.0-rc.28(typescript@7.0.2)
+      '@prisma/orm-toolchain': 8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2)
+      '@standard-schema/spec': 1.1.0
+      arktype: 2.2.10
+      mariadb: 3.5.5
+      temporal-polyfill: 1.0.9
+      temporal-spec: 1.0.1
+    optionalDependencies:
+      typescript: 7.0.2
+
   '@prisma/orm-target-postgres@8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@types/pg@8.23.1)(magicast@0.5.5)(pg@8.23.1)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
     dependencies:
       '@prisma/orm-family-sql': 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -3109,6 +3221,34 @@ snapshots:
     transitivePeerDependencies:
       - magicast
       - typanion
+
+  '@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2)':
+    dependencies:
+      '@prisma/cli-engine': 0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5)
+      '@prisma/orm-framework': 8.0.0-rc.28(typescript@7.0.2)
+      '@vercel/detect-agent': 1.2.7
+      arktype: 2.2.10
+      c12: 3.3.4(magicast@0.5.5)
+      clipanion: 4.0.0-rc.4(typanion@3.14.0)
+      closest-match: 1.3.3
+      colorette: 2.0.20
+      esbuild: 0.28.2
+      jsonc-parser: 3.3.1
+      package-manager-detector: 1.10.0
+      pathe: 2.0.3
+      prettier: 3.10.2
+      string-width: 8.3.0
+      strip-ansi: 7.2.0
+      tinyglobby: 0.2.17
+      typanion: 3.14.0
+      validate-npm-package-name: 7.0.2
+      vscode-languageserver: 10.1.2
+      vscode-languageserver-textdocument: 1.0.16
+      wrap-ansi: 10.0.2
+    optionalDependencies:
+      typescript: 7.0.2
+    transitivePeerDependencies:
+      - magicast
 
   '@quansync/fs@1.1.0':
     dependencies:
@@ -3321,6 +3461,8 @@ snapshots:
     optional: true
 
   '@vercel/detect-agent@1.2.5': {}
+
+  '@vercel/detect-agent@1.2.7': {}
 
   '@vercel/nft@1.11.16':
     dependencies:
@@ -4020,6 +4162,8 @@ snapshots:
   powershell-utils@0.2.1: {}
 
   prettier@3.10.1: {}
+
+  prettier@3.10.2: {}
 
   pretty-ms@9.3.1:
     dependencies:
