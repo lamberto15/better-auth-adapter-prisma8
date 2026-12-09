@@ -43,8 +43,8 @@ importers:
         specifier: 8.0.0-rc.25
         version: 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
       '@prisma/orm-mongo':
-        specifier: 8.0.0-rc.25
-        version: 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(mongodb@7.9.1)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+        specifier: 8.0.0-rc.28
+        version: 8.0.0-rc.28(ae1b6cfe85fef42bb64034d0405916b3)
       '@prisma/orm-mysql':
         specifier: 8.0.0-rc.25
         version: 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -562,9 +562,11 @@ packages:
   '@prisma/management-api-sdk@1.101.0':
     resolution: {integrity: sha512-q06lds4gANEm78l4kZxjMxJcIXAEjj6IeC/9DzASnubaEZuaf1rgvBIpyaK5//iEx6L2gsEHbzQzY4d/p87SZw==}
 
-  '@prisma/orm-family-mongo@8.0.0-rc.25':
-    resolution: {integrity: sha512-Xo8lTIhARUSTqyiTOKn8iNK6AtKCijnm+B67c5q2o7614tYJIZSgATp9mI65goXdAAFUqLkIoQ6xgaQjZ/hZig==}
+  '@prisma/orm-family-mongo@8.0.0-rc.28':
+    resolution: {integrity: sha512-VhKupIp0PBmwFjcAyFWloHs+jytWQJ/TpqJDMnwnKzKiHQnS1IV4197hteerttcejmPiQCCn927kR2M5zEF2tw==}
     peerDependencies:
+      '@prisma/orm-framework': 8.0.0-rc.28
+      '@prisma/orm-toolchain': 8.0.0-rc.28
       typescript: '>=5.9'
     peerDependenciesMeta:
       typescript:
@@ -586,6 +588,14 @@ packages:
       typescript:
         optional: true
 
+  '@prisma/orm-framework@8.0.0-rc.28':
+    resolution: {integrity: sha512-T2QKNU+Aed/+2wG0WP91FIcTNZL3E0WzhaHd3T+q0CgCJ6B6h13wzItwdWXrVAEsJY5eyB1BkHPeoO2IrLgD5g==}
+    peerDependencies:
+      typescript: '>=5.9'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
   '@prisma/orm-mariadb@8.0.0-rc.25':
     resolution: {integrity: sha512-IXy5/709RVaPgqjM7gKJzStZhk5HojcGALSLk1BPEDNHlw/0rWlgR481HAE9Rj6vaUL4FlTRhEo4xh/N/A0HEw==}
     peerDependencies:
@@ -595,9 +605,13 @@ packages:
       typescript:
         optional: true
 
-  '@prisma/orm-mongo@8.0.0-rc.25':
-    resolution: {integrity: sha512-t7bVIxRd9dWp+y7zMFhzr2Ijv21KnuogwabUdXhsc5ciI1DJVcHW+p7AgyFvnIjzjIP0t2loFpjgZryLNKJIUQ==}
+  '@prisma/orm-mongo@8.0.0-rc.28':
+    resolution: {integrity: sha512-zTrk908S/vCdFJLTR2dA+kuALyAfzMn5e1klpJktWZZtWaABOxhjD4bJWc6vFW5+MbEJyuSDabaXLfEBuiPDJw==}
     peerDependencies:
+      '@prisma/orm-family-mongo': 8.0.0-rc.28
+      '@prisma/orm-framework': 8.0.0-rc.28
+      '@prisma/orm-target-mongo': 8.0.0-rc.28
+      '@prisma/orm-toolchain': 8.0.0-rc.28
       mongodb: ^7.0.0
       temporal-polyfill: ^1.0.8
       typescript: '>=5.9'
@@ -643,9 +657,12 @@ packages:
       typescript:
         optional: true
 
-  '@prisma/orm-target-mongo@8.0.0-rc.25':
-    resolution: {integrity: sha512-nxFFXwwjYJ+8lzsf0gog6fkpJjUGNtteBgF1Xe8anA++w8RFkIrqBJTF9Jw6Mznnq4c66KGKmtdiM3GmFQbWBA==}
+  '@prisma/orm-target-mongo@8.0.0-rc.28':
+    resolution: {integrity: sha512-1OFcvs9ixjffvgfvxFKEYrmnqQZafAeVDJt1NlPZEFSMRd5r588FJsUHRKCGf059VZFEUcbcbxDU9VuAKNLq4Q==}
     peerDependencies:
+      '@prisma/orm-family-mongo': 8.0.0-rc.28
+      '@prisma/orm-framework': 8.0.0-rc.28
+      '@prisma/orm-toolchain': 8.0.0-rc.28
       mongodb: ^7.0.0
       temporal-polyfill: ^1.0.8
       typescript: '>=5.9'
@@ -692,6 +709,16 @@ packages:
       typescript:
         optional: true
       vite:
+        optional: true
+
+  '@prisma/orm-toolchain@8.0.0-rc.28':
+    resolution: {integrity: sha512-ptt37k9GWFQ224G4T5XhLsP4amWKcNvllC2gmnD6KPbSvjUeYgbb2sM8x92sXvx/y/Pjqhnufluhsg8lsnOLxg==}
+    peerDependencies:
+      '@prisma/cli-engine': 0.10.4
+      '@prisma/orm-framework': 8.0.0-rc.28
+      typescript: '>=5.9'
+    peerDependenciesMeta:
+      typescript:
         optional: true
 
   '@quansync/fs@1.1.0':
@@ -1071,6 +1098,10 @@ packages:
 
   '@vercel/detect-agent@1.2.5':
     resolution: {integrity: sha512-0krENrjuitlW8s6TJu0MlqCevyCU7K7JK63jZAf7xZ6n17tx+vUEwzHT3sTxawtwZxaW21hu+oFUpoOrm49FsQ==}
+    engines: {node: '>=14'}
+
+  '@vercel/detect-agent@1.2.7':
+    resolution: {integrity: sha512-5tWaC9V+u4SHcSMKBz9FQb3Dhl/1A2lQ6QqHovu8uQeb8dTyjEevpJMANm/uQEn/usYB63fpdjWYjkJ8/bGtjA==}
     engines: {node: '>=14'}
 
   '@vercel/nft@1.11.16':
@@ -1746,6 +1777,33 @@ packages:
     resolution: {integrity: sha512-5I/pX3C2gPEz1EDdYMdZwBx1b/jE/f+J+KItSUJ02uQZ66bbe7kHKjv2uqCHJWaMCagem3dyfWqoAcv+XYZ6aw==}
     engines: {node: '>=20.19.0'}
 
+  mongodb@7.10.0:
+    resolution: {integrity: sha512-BQuCo2KC+3iqWKYDJNMX3m/v5brHryW8HFzNLhZ0JVhfAxmAYd9n7bnFrbUj01vhQB6jc3EibillgxioT9ruxw==}
+    engines: {node: '>=20.19.0'}
+    peerDependencies:
+      '@aws-sdk/credential-providers': ^3.806.0
+      '@mongodb-js/zstd': ^7.0.0
+      gcp-metadata: ^7.0.1
+      kerberos: ^7.0.0
+      mongodb-client-encryption: ^7.2.0
+      snappy: ^7.3.2
+      socks: ^2.8.6
+    peerDependenciesMeta:
+      '@aws-sdk/credential-providers':
+        optional: true
+      '@mongodb-js/zstd':
+        optional: true
+      gcp-metadata:
+        optional: true
+      kerberos:
+        optional: true
+      mongodb-client-encryption:
+        optional: true
+      snappy:
+        optional: true
+      socks:
+        optional: true
+
   mongodb@7.9.1:
     resolution: {integrity: sha512-OWtk/bcf8tx4Qe6lB8OsMksOwGGhC2FH+zl5UNwE+L7uz2VQDhCcnJThAvInEaBrEDaSsUWlMRbuFR4/TjF44w==}
     engines: {node: '>=20.19.0'}
@@ -1943,6 +2001,11 @@ packages:
 
   prettier@3.10.1:
     resolution: {integrity: sha512-70vp3ZUYoPlFbF9uiTdXHUUCGEIp7d4+6p+8DYbkm2jP7x/3i/paXVF6dopSI3zd/CEitrZN1rc4i85xWmmXlg==}
+    engines: {node: '>=14'}
+    hasBin: true
+
+  prettier@3.10.2:
+    resolution: {integrity: sha512-VQGIFOC0JNYLvfT57+Tre9wvgpc1Njx0JcnTDwRD6IFQGPTfPMghvi2A7gSwa/I0emKTK4KpBIN4mWYHyCDNDQ==}
     engines: {node: '>=14'}
     hasBin: true
 
@@ -2824,12 +2887,12 @@ snapshots:
     dependencies:
       openapi-fetch: 0.14.0
 
-  '@prisma/orm-family-mongo@8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
+  '@prisma/orm-family-mongo@8.0.0-rc.28(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(typescript@7.0.2)':
     dependencies:
-      '@prisma/orm-framework': 8.0.0-rc.25(typescript@7.0.2)
-      '@prisma/orm-toolchain': 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+      '@prisma/orm-framework': 8.0.0-rc.28(typescript@7.0.2)
+      '@prisma/orm-toolchain': 8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2)
       arktype: 2.2.10
-      mongodb: 7.9.1
+      mongodb: 7.10.0
       pathe: 2.0.3
       temporal-spec: 1.0.1
     optionalDependencies:
@@ -2837,15 +2900,11 @@ snapshots:
     transitivePeerDependencies:
       - '@aws-sdk/credential-providers'
       - '@mongodb-js/zstd'
-      - '@prisma/cli-engine'
       - gcp-metadata
       - kerberos
-      - magicast
       - mongodb-client-encryption
       - snappy
       - socks
-      - typanion
-      - vite
 
   '@prisma/orm-family-sql@8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
     dependencies:
@@ -2876,6 +2935,17 @@ snapshots:
     optionalDependencies:
       typescript: 7.0.2
 
+  '@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2)':
+    dependencies:
+      '@standard-schema/spec': 1.1.0
+      arktype: 2.2.10
+      pathe: 2.0.3
+      temporal-spec: 1.0.1
+      tinyglobby: 0.2.17
+      uniku: 0.6.0
+    optionalDependencies:
+      typescript: 7.0.2
+
   '@prisma/orm-mariadb@8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
     dependencies:
       '@prisma/orm-family-sql': 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -2894,12 +2964,12 @@ snapshots:
       - typanion
       - vite
 
-  '@prisma/orm-mongo@8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(mongodb@7.9.1)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
+  '@prisma/orm-mongo@8.0.0-rc.28(ae1b6cfe85fef42bb64034d0405916b3)':
     dependencies:
-      '@prisma/orm-family-mongo': 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
-      '@prisma/orm-framework': 8.0.0-rc.25(typescript@7.0.2)
-      '@prisma/orm-target-mongo': 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(mongodb@7.9.1)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
-      '@prisma/orm-toolchain': 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+      '@prisma/orm-family-mongo': 8.0.0-rc.28(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(typescript@7.0.2)
+      '@prisma/orm-framework': 8.0.0-rc.28(typescript@7.0.2)
+      '@prisma/orm-target-mongo': 8.0.0-rc.28(@prisma/orm-family-mongo@8.0.0-rc.28(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(typescript@7.0.2))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(mongodb@7.9.1)(temporal-polyfill@1.0.9)(typescript@7.0.2)
+      '@prisma/orm-toolchain': 8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2)
       mongodb: 7.9.1
       mongodb-connection-string-url: 7.0.3
       pathe: 2.0.3
@@ -2908,18 +2978,6 @@ snapshots:
       tinyglobby: 0.2.17
     optionalDependencies:
       typescript: 7.0.2
-    transitivePeerDependencies:
-      - '@aws-sdk/credential-providers'
-      - '@mongodb-js/zstd'
-      - '@prisma/cli-engine'
-      - gcp-metadata
-      - kerberos
-      - magicast
-      - mongodb-client-encryption
-      - snappy
-      - socks
-      - typanion
-      - vite
 
   '@prisma/orm-mysql@8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
     dependencies:
@@ -2995,11 +3053,11 @@ snapshots:
       - typanion
       - vite
 
-  '@prisma/orm-target-mongo@8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(mongodb@7.9.1)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
+  '@prisma/orm-target-mongo@8.0.0-rc.28(@prisma/orm-family-mongo@8.0.0-rc.28(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(typescript@7.0.2))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(mongodb@7.9.1)(temporal-polyfill@1.0.9)(typescript@7.0.2)':
     dependencies:
-      '@prisma/orm-family-mongo': 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
-      '@prisma/orm-framework': 8.0.0-rc.25(typescript@7.0.2)
-      '@prisma/orm-toolchain': 8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+      '@prisma/orm-family-mongo': 8.0.0-rc.28(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2))(typescript@7.0.2)
+      '@prisma/orm-framework': 8.0.0-rc.28(typescript@7.0.2)
+      '@prisma/orm-toolchain': 8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2)
       arktype: 2.2.10
       bson: 7.3.4
       mongodb: 7.9.1
@@ -3007,18 +3065,6 @@ snapshots:
       temporal-spec: 1.0.1
     optionalDependencies:
       typescript: 7.0.2
-    transitivePeerDependencies:
-      - '@aws-sdk/credential-providers'
-      - '@mongodb-js/zstd'
-      - '@prisma/cli-engine'
-      - gcp-metadata
-      - kerberos
-      - magicast
-      - mongodb-client-encryption
-      - snappy
-      - socks
-      - typanion
-      - vite
 
   '@prisma/orm-target-mysql@8.0.0-rc.25(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(magicast@0.5.5)(temporal-polyfill@1.0.9)(typanion@3.14.0)(typescript@7.0.2)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))':
     dependencies:
@@ -3109,6 +3155,34 @@ snapshots:
     transitivePeerDependencies:
       - magicast
       - typanion
+
+  '@prisma/orm-toolchain@8.0.0-rc.28(@prisma/cli-engine@0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5))(@prisma/orm-framework@8.0.0-rc.28(typescript@7.0.2))(magicast@0.5.5)(typescript@7.0.2)':
+    dependencies:
+      '@prisma/cli-engine': 0.10.4(@prisma/management-api-sdk@1.101.0)(magicast@0.5.5)
+      '@prisma/orm-framework': 8.0.0-rc.28(typescript@7.0.2)
+      '@vercel/detect-agent': 1.2.7
+      arktype: 2.2.10
+      c12: 3.3.4(magicast@0.5.5)
+      clipanion: 4.0.0-rc.4(typanion@3.14.0)
+      closest-match: 1.3.3
+      colorette: 2.0.20
+      esbuild: 0.28.2
+      jsonc-parser: 3.3.1
+      package-manager-detector: 1.10.0
+      pathe: 2.0.3
+      prettier: 3.10.2
+      string-width: 8.3.0
+      strip-ansi: 7.2.0
+      tinyglobby: 0.2.17
+      typanion: 3.14.0
+      validate-npm-package-name: 7.0.2
+      vscode-languageserver: 10.1.2
+      vscode-languageserver-textdocument: 1.0.16
+      wrap-ansi: 10.0.2
+    optionalDependencies:
+      typescript: 7.0.2
+    transitivePeerDependencies:
+      - magicast
 
   '@quansync/fs@1.1.0':
     dependencies:
@@ -3321,6 +3395,8 @@ snapshots:
     optional: true
 
   '@vercel/detect-agent@1.2.5': {}
+
+  '@vercel/detect-agent@1.2.7': {}
 
   '@vercel/nft@1.11.16':
     dependencies:
@@ -3878,6 +3954,12 @@ snapshots:
       '@types/whatwg-url': 13.0.0
       whatwg-url: 15.1.0
 
+  mongodb@7.10.0:
+    dependencies:
+      '@mongodb-js/saslprep': 1.6.3
+      bson: 7.3.4
+      mongodb-connection-string-url: 7.0.3
+
   mongodb@7.9.1:
     dependencies:
       '@mongodb-js/saslprep': 1.6.3
@@ -4020,6 +4102,8 @@ snapshots:
   powershell-utils@0.2.1: {}
 
   prettier@3.10.1: {}
+
+  prettier@3.10.2: {}
 
   pretty-ms@9.3.1:
     dependencies:
