@@ -95,7 +95,7 @@
 	"devDependencies": {
 		"@babel/types": "^7.29.15",
 		"@better-auth/core": "^1.7.29",
-		"@better-auth/test-utils": "1.7.29",
+		"@better-auth/test-utils": "1.7.30",
 		"@changesets/changelog-github": "^2.0.0",
 		"@changesets/cli": "^3.1.0",
 		"@prisma/orm-mariadb": "8.0.0-rc.25",
@@ -106,7 +106,7 @@
 		"@types/node": "^26.6.11",
 		"@types/pg": "^8.23.1",
 		"@vitest/coverage-v8": "^5.1.2",
-		"better-auth": "1.7.29",
+		"better-auth": "1.7.30",
 		"mongodb": "^7.9.1",
 		"pg": "^8.23.0",
 		"prisma": "8.0.0-rc.36",
