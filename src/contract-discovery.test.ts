@@ -280,6 +280,70 @@ describe("parseContractPathFromConfig", () => {
 	});
 });
 
+describe("a contract entry with a path and requiredCapabilities", () => {
+	const lists = "requiredCapabilities: [...postgres18, ...postgresDriver]";
+	const config = (entry: string) =>
+		`export default definePrismaConfig({ orm: ormConfig({ contract: ${entry}, db: { path: "x" } }) });`;
+
+	it.each([
+		`{ path: "./db/contract.prisma", ${lists} }`,
+		`{ ${lists}, path: './db/contract.prisma' }`,
+		`{\n  "requiredCapabilities": ["db.returning", "}"],\n  // path: "./old.prisma"\n  "path": \`./db/contract.prisma\`,\n}`,
+		`{ requiredCapabilities, path: "./db/contract.prisma" }`,
+		`{ ...{ path: "./nested.prisma" }, ${lists}, path: "./db/contract.prisma" }`,
+	])("reads both from %s", async (entry) => {
+		await write("prisma.config.ts", config(entry));
+		expect(await discoverContract({ cwd: dir })).toEqual({
+			path: "db/contract.prisma",
+			mode: "psl",
+			source: "config",
+			requiredCapabilitiesInConfig: true,
+		});
+	});
+
+	it("reports nothing when the entry, or the plain path, lists none", async () => {
+		for (const entry of [
+			'{ path: "./contract.prisma" }',
+			'{ path: "./contract.prisma" /* requiredCapabilities: [] */ }',
+			'{ path: "./contract.prisma", other: { requiredCapabilities: [] } }',
+			`"./contract.prisma", ${lists}`,
+		]) {
+			await write("prisma.config.ts", config(entry));
+			const found = await discoverContract({ cwd: dir });
+			expect(found.path).toBe("contract.prisma");
+			expect(found).not.toHaveProperty("requiredCapabilitiesInConfig");
+		}
+	});
+
+	it("applies to --output only when it names the same file", async () => {
+		await write("prisma.config.ts", config(`{ path: "./db/contract.prisma", ${lists} }`));
+		const same = await discoverContract({ cwd: dir, file: join(dir, "db/contract.prisma") });
+		expect(same.requiredCapabilitiesInConfig).toBe(true);
+		const other = await discoverContract({ cwd: dir, file: "elsewhere.prisma" });
+		expect(other).not.toHaveProperty("requiredCapabilitiesInConfig");
+	});
+
+	it("still applies when the path beside it is computed", async () => {
+		await write("prisma.config.ts", config(`{ path: join(root, "a.prisma"), ${lists} }`));
+		expect(await discoverContract({ cwd: dir })).toMatchObject({
+			path: "prisma/contract.prisma",
+			source: "default",
+			requiredCapabilitiesInConfig: true,
+		});
+	});
+});
+
+describe("a contract split over several files", () => {
+	it("asks for --output rather than writing to a file named after the pattern", async () => {
+		await write("prisma.config.ts", configSource("./prisma/**/*.prisma"));
+		await expect(discoverContract({ cwd: dir })).rejects.toThrow(/--output/);
+		expect(await discoverContract({ cwd: dir, file: "prisma/auth.prisma" })).toMatchObject({
+			path: "prisma/auth.prisma",
+			source: "explicit",
+		});
+	});
+});
+
 describe("step 3 — an existing contract on disk", () => {
 	it("finds prisma/contract.prisma", async () => {
 		await write("prisma/contract.prisma", "model User {}\n");

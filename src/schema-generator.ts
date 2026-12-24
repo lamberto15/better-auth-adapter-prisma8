@@ -7,6 +7,8 @@ import type { DBAdapterSchemaCreation } from "@better-auth/core/db/adapter";
 import { BetterAuthError } from "@better-auth/core/error";
 import type { ContractAuthoringMode } from "./contract-discovery";
 import { modeFromExtension } from "./contract-discovery";
+import { parsePslBlocks } from "./psl-document";
+import { mergePslContract } from "./psl-merge";
 import { mergeTypeScriptContract } from "./typescript-contract-merge";
 import { builderModuleFor, generateContractTypeScript } from "./typescript-contract-generator";
 
@@ -110,7 +112,29 @@ export interface GenerateContractOptions {
 	 * `namespace <name> { … }`, which is where `db.orm.<name>` finds them.
 	 */
 	namespace?: string | undefined;
+	/**
+	 * Whether `prisma.config.ts` already lists `requiredCapabilities` beside the
+	 * contract path (`DiscoveredContract.requiredCapabilitiesInConfig`). Prisma
+	 * refuses a contract that states them in both places, so a new PSL contract
+	 * then leaves out its `capabilities` block.
+	 * @default false
+	 */
+	requiredCapabilitiesInConfig?: boolean | undefined;
 }
+
+/**
+ * The lists a new contract's `capabilities` block includes, which Prisma 8
+ * requires on every SQL database (MongoDB has none). Each is the oldest version
+ * Prisma supports: nothing generated here needs a newer one, and a list the
+ * database cannot provide is refused when the contract is signed.
+ */
+const CAPABILITY_LISTS: Record<GenerateContractOptions["provider"], readonly string[]> = {
+	postgresql: ["postgres15", "postgresDriver"],
+	sqlite: ["sqlite3_38", "sqliteDriver"],
+	mysql: ["mysql8_4", "mysqlDriver"],
+	mariadb: ["mariadb10_11", "mariadbDriver"],
+	mongodb: [],
+};
 
 /** Each `idGenerator`'s PSL call; the TypeScript builder writes `gen.<call>`. */
 export const ID_GENERATOR_CALLS = {
@@ -193,15 +217,41 @@ function columnNameFor(fieldKey: string, field: DBFieldAttribute): string {
 	return field.fieldName || fieldKey;
 }
 
-interface EmittedField {
+export interface EmittedField {
 	name: string;
 	type: string;
 	attributes: string[];
 	/** Trailing `// …` note, without the slashes. */
 	note?: string | undefined;
+	/** Required, with no database default to fill existing rows. */
+	needsValue?: boolean | undefined;
+	/** The literal-union values and the default of a field typed by an enum. */
+	enum?: { name: string; members: [string, string][]; defaultValue?: unknown } | undefined;
+	/** On both sides of a relation: the foreign key behind it. */
+	relation?: EmittedRelation | undefined;
 }
 
-interface ResolvedModel {
+export interface EmittedRelation {
+	/** Contract name of the model holding the foreign key, and that column. */
+	from: string;
+	column: string;
+	/** Contract name of the referenced model, and the column referenced. */
+	to: string;
+	targetColumn: string;
+	/** Set when Prisma needs a name to tell two relations apart. */
+	name?: string | undefined;
+	/** A referential action, where the provider has them. */
+	onDelete?: string | undefined;
+}
+
+export interface EmittedIndex {
+	columns: string[];
+	unique: boolean;
+	/** The physical name, when Better Auth declares one. */
+	map?: string | undefined;
+}
+
+export interface ResolvedModel {
 	/** Better Auth's logical schema key, e.g. `user`. */
 	key: string;
 	/** Physical table name, e.g. `users`. */
@@ -209,12 +259,9 @@ interface ResolvedModel {
 	/** Contract model name, e.g. `Users`. */
 	contractName: string;
 	fields: EmittedField[];
-	/** `@@unique` / `@@index` lines, already rendered. */
-	blockAttributes: string[];
+	indexes: EmittedIndex[];
 	/** Back-relation fields other models contribute to this one. */
 	backRelations: EmittedField[];
-	/** Enums this model's literal-union fields use, rendered before it. */
-	enums: { name: string; members: [string, string][] }[];
 }
 
 /**
@@ -267,9 +314,8 @@ function scalarTypeFor(
 		case "string":
 			return { type: isUnboundedText(field, provider, indexed) ? text : "String", isList: false };
 		case "number":
-			// A Mongo `BigInt` reads back as a JS `bigint`; Better Auth wants a number.
-			if (field.bigint && provider === "mongodb") return { type: "BigInt(as: number)", isList: false };
-			return { type: field.bigint ? "BigInt" : "Int", isList: false };
+			// A bare `BigInt` takes and returns a JS `bigint`; Better Auth uses numbers.
+			return { type: field.bigint ? "BigInt(as: number)" : "Int", isList: false };
 		case "boolean":
 			return { type: "Boolean", isList: false };
 		case "date":
@@ -328,18 +374,20 @@ function defaultAttributeFor(field: DBFieldAttribute): string | undefined {
 	return undefined;
 }
 
-function renderIndex(
-	index: DBTableIndex,
-	resolveColumn: (logicalField: string) => string,
-): string {
-	const columns = index.fields.map(resolveColumn).join(", ");
+export function renderIndex(index: EmittedIndex): string {
+	const columns = index.columns.join(", ");
 	// `map:` names the physical constraint/index in the database, which is
 	// what `DBTableIndex.name` documents ("portable database index name of at
 	// most 63 UTF-8 bytes"). `name:` would only rename the client-side field.
-	const mapArgument = index.name ? `, map: ${JSON.stringify(index.name)}` : "";
-	return index.unique
-		? `@@unique([${columns}]${mapArgument})`
-		: `@@index([${columns}]${mapArgument})`;
+	const mapArgument = index.map ? `, map: ${JSON.stringify(index.map)}` : "";
+	return `${index.unique ? "@@unique" : "@@index"}([${columns}]${mapArgument})`;
+}
+
+/** The `@relation` of the side that holds the foreign key. */
+export function renderRelation(relation: EmittedRelation): string {
+	const name = relation.name ? `${JSON.stringify(relation.name)}, ` : "";
+	const onDelete = relation.onDelete ? `, onDelete: ${relation.onDelete}` : "";
+	return `@relation(${name}fields: [${relation.column}], references: [${relation.targetColumn}]${onDelete})`;
 }
 
 /**
@@ -387,6 +435,7 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 				{
 					name: "id",
 					type: idType,
+					needsValue: true,
 					attributes: mongo
 						? ["@id", '@map("_id")']
 						: useNumberId
@@ -402,9 +451,8 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 							: "id is generated by Better Auth, not the database",
 				},
 			],
-			blockAttributes: [],
+			indexes: [],
 			backRelations: [],
-			enums: [],
 		});
 	}
 
@@ -418,7 +466,7 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 		const model = models.get(key);
 		if (!model) continue;
 		const table = tables[key]!;
-		const fieldIndexes: string[] = [];
+		const fieldIndexes: EmittedIndex[] = [];
 		const inCompositeIndex = new Set((table.indexes ?? []).flatMap((index) => index.fields));
 		const relationFields: EmittedField[] = [];
 
@@ -450,12 +498,13 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 			const scalar = scalarTypeFor(field, provider, inCompositeIndex.has(fieldKey));
 			const attributes: string[] = [];
 			let enumMembers: [string, string][] | undefined;
+			let enumType: EmittedField["enum"];
 			if (Array.isArray(field.type) && provider === "postgresql") {
 				// A text enum: the column stays `text` holding Better Auth's exact
 				// strings, and Prisma adds a CHECK that it is one of them.
 				const name = `${model.contractName}${column[0]!.toUpperCase()}${column.slice(1)}`;
 				enumMembers = enumMembersFor(field.type);
-				model.enums.push({ name, members: enumMembers });
+				enumType = { name, members: enumMembers, defaultValue: field.defaultValue };
 				scalar.type = name;
 				scalar.note = undefined;
 			}
@@ -541,19 +590,21 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 				// would fail to disambiguate them from each other. Passed
 				// verbatim to the matching back-relation below, so both sides
 				// agree, which is Prisma's actual requirement.
-				const disambiguationName = needsRelationName(references.model)
-					? JSON.stringify(`${model.contractName}_${column}`)
-					: undefined;
-				const relationTag = disambiguationName ? `${disambiguationName}, ` : "";
-				// MongoDB has no foreign keys, so Mongo PSL takes no referential action.
-				const onDelete = mongo ? "" : `, onDelete: ${action}`;
+				const relation: EmittedRelation = {
+					from: model.contractName,
+					column,
+					to: target.contractName,
+					targetColumn,
+					name: needsRelationName(references.model) ? `${model.contractName}_${column}` : undefined,
+					// MongoDB has no foreign keys, so Mongo PSL takes no referential action.
+					onDelete: mongo ? undefined : action,
+				};
 
 				relationFields.push({
 					name: relationName,
 					type: `${target.contractName}${optional ? "?" : ""}`,
-					attributes: [
-						`@relation(${relationTag}fields: [${column}], references: [${targetColumn}]${onDelete})`,
-					],
+					attributes: [renderRelation(relation)],
+					relation,
 				});
 
 				// A unique FK is a one-to-one: Prisma wants a single optional
@@ -562,7 +613,8 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 				target.backRelations.push({
 					name: backRelationName(target, model.tableName, column, oneToOne),
 					type: `${model.contractName}${oneToOne ? "?" : "[]"}`,
-					attributes: disambiguationName ? [`@relation(${disambiguationName})`] : [],
+					attributes: relation.name ? [`@relation(${JSON.stringify(relation.name)})`] : [],
+					relation,
 				});
 			}
 
@@ -571,20 +623,26 @@ function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 				type: `${scalar.type}${optional ? "?" : ""}`,
 				attributes,
 				note: notes.length > 0 ? notes.join("; ") : undefined,
+				needsValue: field.required !== false && !defaultAttribute,
+				enum: enumType,
 			});
 
-			if (field.index) fieldIndexes.push(`@@index([${column}])`);
+			if (field.index) fieldIndexes.push({ columns: [column], unique: false });
 		}
 
 		model.fields.push(...relationFields);
 
 		const resolveColumn = columnResolverFor(key);
 		for (const index of table.indexes ?? []) {
-			model.blockAttributes.push(renderIndex(index, resolveColumn));
+			model.indexes.push({
+				columns: index.fields.map(resolveColumn),
+				unique: index.unique === true,
+				map: index.name,
+			});
 		}
 		// Field-level `index: true` after table-level indexes, so a table that
 		// declares both still emits in a fixed order.
-		model.blockAttributes.push(...fieldIndexes);
+		model.indexes.push(...fieldIndexes);
 	}
 
 	return orderedKeys
@@ -614,14 +672,17 @@ function backRelationName(
 	return `${plural}_${fkColumn}`;
 }
 
-/** Renders one model block with column-aligned fields, Prisma-format style. */
-function renderModel(model: ResolvedModel): string {
-	const fields = [...model.fields, ...model.backRelations];
-	const nameWidth = Math.max(...fields.map((f) => f.name.length));
-	const typeWidth = Math.max(...fields.map((f) => f.type.length));
+/** Renders fields as column-aligned lines, Prisma-format style. */
+export function renderFields(
+	fields: readonly EmittedField[],
+	indent: string,
+	minimumWidths: { name: number; type: number } = { name: 0, type: 0 },
+): string[] {
+	const nameWidth = Math.max(minimumWidths.name, ...fields.map((f) => f.name.length));
+	const typeWidth = Math.max(minimumWidths.type, ...fields.map((f) => f.type.length));
 
-	const lines = fields.map((field) => {
-		const head = `  ${field.name.padEnd(nameWidth)} ${field.type.padEnd(
+	return fields.map((field) => {
+		const head = `${indent}${field.name.padEnd(nameWidth)} ${field.type.padEnd(
 			typeWidth,
 		)}`;
 		const tail = [
@@ -632,15 +693,17 @@ function renderModel(model: ResolvedModel): string {
 			.join(" ");
 		return (tail.length > 0 ? `${head} ${tail}` : head).replace(/\s+$/, "");
 	});
+}
 
+function renderModel(model: ResolvedModel): string {
 	const blockAttributes = [
-		...model.blockAttributes,
+		...model.indexes.map(renderIndex),
 		`@@map(${JSON.stringify(model.tableName)})`,
 	].map((attribute) => `  ${attribute}`);
 
 	return [
 		`model ${model.contractName} {`,
-		...lines,
+		...renderFields([...model.fields, ...model.backRelations], "  "),
 		"",
 		...blockAttributes,
 		"}",
@@ -648,7 +711,7 @@ function renderModel(model: ResolvedModel): string {
 }
 
 /** An enum block: a `text` column holding each member's value verbatim. */
-function renderEnum(e: ResolvedModel["enums"][number]): string {
+function renderEnum(e: { name: string; members: [string, string][] }): string {
 	const width = Math.max(...e.members.map(([name]) => name.length));
 	return [
 		`enum ${e.name} {`,
@@ -663,13 +726,17 @@ function renderEnum(e: ResolvedModel["enums"][number]): string {
  * unless that is `public`. Enums stay top-level: Prisma refuses an enum
  * inside a namespace (`PSL_ENUM_NAMESPACE_NOT_SUPPORTED`).
  */
-function renderModels(models: ResolvedModel[], namespace: string | undefined): string {
-	const enums = models.flatMap((model) => model.enums.map(renderEnum));
+export function renderModels(
+	models: ResolvedModel[],
+	namespace: string | undefined,
+	enums = models.flatMap((model) => model.fields.flatMap((field) => field.enum ?? [])),
+): string {
+	if (models.length === 0) return enums.map(renderEnum).join("\n\n");
 	let body = models.map(renderModel).join("\n\n");
 	if (namespace !== undefined && namespace !== "public") {
 		body = `namespace ${namespace} {\n${body.replace(/^(?=.)/gm, "  ")}\n}`;
 	}
-	return [...enums, body].join("\n\n");
+	return [...enums.map(renderEnum), body].join("\n\n");
 }
 
 const HEADER = [
@@ -687,18 +754,21 @@ const HEADER = [
 	"// physical table name Better Auth expects.",
 ].join("\n");
 
-/** Model names already declared in an existing contract source. */
-function existingModelNames(schema: string): Set<string> {
-	const names = new Set<string>();
-	// Line-anchored so a `model` mentioned inside a comment or a string
-	// doesn't register as a declaration.
-	const pattern = /^\s*model\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/gm;
-	let match = pattern.exec(schema);
-	while (match) {
-		names.add(match[1]!);
-		match = pattern.exec(schema);
-	}
-	return names;
+/** The `capabilities` block Prisma 8 refuses a SQL contract without, one list per line. */
+function renderCapabilities(opts: GenerateContractOptions): string {
+	const lists = opts.requiredCapabilitiesInConfig ? [] : CAPABILITY_LISTS[opts.provider];
+	if (lists.length === 0) return "";
+	return ["capabilities {", ...lists.map((list) => `  +${list}`), "}", "", ""].join("\n");
+}
+
+/** Model names an existing contract declares in the namespace being generated. */
+function existingModelNames(schema: string, namespace = "public"): Set<string> {
+	return new Set(
+		parsePslBlocks(schema)
+			.filter((block) => block.keyword === "model" && !block.mixin)
+			.filter((block) => (block.namespace ?? "public") === namespace)
+			.map((block) => block.name),
+	);
 }
 
 /**
@@ -708,17 +778,18 @@ function existingModelNames(schema: string): Set<string> {
  * (header + every model). With an `existingSchema` it renders *only* the
  * models that file is missing, so the caller can append them and keep the
  * user's own header and hand-written models intact — returns `""` when
- * nothing is missing.
+ * nothing is missing. Fields missing from a model the file already has are not
+ * part of that text; `createPrisma8Schema` returns the whole merged file.
  */
 export function generateContractPrisma(opts: GenerateContractOptions): string {
 	const models = resolveModels(opts);
 
 	if (opts.existingSchema === undefined) {
-		if (models.length === 0) return `${HEADER}\n`;
-		return `${HEADER}\n\n${renderModels(models, opts.namespace)}\n`;
+		const body = `${renderCapabilities(opts)}${renderModels(models, opts.namespace)}`.trimEnd();
+		return body === "" ? `${HEADER}\n` : `${HEADER}\n\n${body}\n`;
 	}
 
-	const present = existingModelNames(opts.existingSchema);
+	const present = existingModelNames(opts.existingSchema, opts.namespace);
 	const missing = models.filter((model) => !present.has(model.contractName));
 	if (missing.length === 0) return "";
 
@@ -780,9 +851,10 @@ export function generateContractPrisma(opts: GenerateContractOptions): string {
  * - No existing file → `code` is the complete new contract, `overwrite:
  *   false` (matches the CLI's non-`overwrite` prompt wording — "Do you want
  *   to generate the schema…" rather than "already exists, overwrite?").
- * - An existing **PSL** file with missing models → `code` is the existing
- *   text with the missing models appended, `overwrite: true`. Safe: the
- *   returned `code` already contains everything.
+ * - An existing **PSL** file with missing models or fields → `code` is the
+ *   existing text with them inserted (`mergePslContract` in `./psl-merge`),
+ *   `overwrite: true`. Safe: the returned `code` already contains everything.
+ *   What cannot be inserted safely is thrown as an error that lists it.
  * - An existing **TypeScript** file with missing models → attempts a
  *   structural merge via `mergeTypeScriptContract` (`./typescript-contract-merge`),
  *   which parses the file with the real TypeScript compiler API and only ever
@@ -845,29 +917,29 @@ export async function createPrisma8Schema(
 
 		throw new BetterAuthError(
 			[
-				`[prisma8] ${path} is missing model(s) Better Auth needs, and this generator cannot safely auto-merge into the existing TypeScript contract: ${attempt.unsupportedReason}.`,
+				`[prisma8] ${path} is missing models or fields Better Auth needs, and this generator cannot safely auto-merge into the existing TypeScript contract: ${attempt.unsupportedReason}.`,
 				"",
-				`Paste the following into the defineContract(...) factory in ${path} by hand — new consts before the factory body, each into the models map it returns — then re-run generate to confirm nothing is left:`,
+				`Paste the following into the defineContract(...) factory in ${path} by hand — new consts before its return statement, each into the models map it returns, and fields where the comments say — then re-run generate to confirm nothing is left:`,
 				"",
 				missing,
 			].join("\n"),
 		);
 	}
 
-	const missing = generateContractPrisma({ ...opts, file: path });
-	if (missing === "") return { code: "", path, overwrite: false };
-	if (!hasExisting) {
-		// No file to preserve: `missing` is the complete, self-contained
-		// contract (see `generateContractPrisma`'s own doc).
-		return { code: missing, path, overwrite: false };
+	// A blank file has nothing to preserve, so it gets the header and all.
+	const existing = opts.existingSchema?.trim() ? opts.existingSchema : undefined;
+	if (existing === undefined) {
+		return {
+			code: generateContractPrisma({ ...opts, existingSchema: undefined }),
+			path,
+			overwrite: hasExisting,
+		};
 	}
-	// PSL top-level declarations are order-independent, so appending the
-	// missing models to the end of the user's own text is a safe, complete
-	// merge — unlike the TypeScript case, no parser is needed for this.
-	return {
-		code: `${opts.existingSchema!.trimEnd()}\n\n${missing}`,
+	const code = mergePslContract({
+		source: existing,
 		path,
-		overwrite: true,
-	};
+		models: resolveModels(opts),
+		namespace: opts.namespace,
+	});
+	return { code, path, overwrite: code !== "" };
 }
-

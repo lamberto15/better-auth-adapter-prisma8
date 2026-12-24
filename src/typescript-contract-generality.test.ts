@@ -51,8 +51,8 @@ describe("proves the generator is schema-generic, not hardcoded to Better Auth's
 
 	it("merges a NEW made-up model into a hand-written contract with unfamiliar field names", async () => {
 		const existing = [
-			"import { defineContract } from '@prisma/orm-postgres/contract-builder';",
-			"export const contract = defineContract({}, ({ field, model }) => {",
+			"import { defineContract, postgres18, postgresDriver } from '@prisma/orm-postgres/contract-builder';",
+			"export const contract = defineContract({ requiredCapabilities: [...postgres18, ...postgresDriver] }, ({ field, model, type }) => {",
 			"  const Manufacturer = model('Manufacturer', {",
 			"    fields: { id: field.column(type.String()).id(), legalName: field.column(type.String()), notes: field.column(type.String()).optional() },",
 			"  });",
@@ -70,6 +70,10 @@ describe("proves the generator is schema-generic, not hardcoded to Better Auth's
 		expect(result.code).toContain("notes: field.column(type.String()).optional()"); // untouched
 		expect(result.code).toContain('model("Widget"');
 		expect(result.code).toContain("rel.hasMany(Widget");
+		// A field the model lacks is added; the user's own capabilities stay.
+		expect(result.code).toContain("country: field.column(type.String()).optional(),");
+		expect(result.code).toContain("[...postgres18, ...postgresDriver]");
+		expect(result.code).not.toContain("postgres15");
 
 		const path = join(directory, "merged.ts");
 		writeFileSync(path, result.code!, "utf8");

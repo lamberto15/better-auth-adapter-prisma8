@@ -55,10 +55,10 @@ function makeCollection(
 	rows: Record<string, unknown>[];
 	spies: {
 		create: ReturnType<typeof vi.fn>;
-		update: ReturnType<typeof vi.fn>;
+		updateFirst: ReturnType<typeof vi.fn>;
 		updateAll: ReturnType<typeof vi.fn>;
 		updateAndCount: ReturnType<typeof vi.fn>;
-		delete: ReturnType<typeof vi.fn>;
+		deleteFirst: ReturnType<typeof vi.fn>;
 		deleteAll: ReturnType<typeof vi.fn>;
 		deleteAndCount: ReturnType<typeof vi.fn>;
 		select: ReturnType<typeof vi.fn>;
@@ -67,10 +67,10 @@ function makeCollection(
 	const rows = [...initialRows];
 	const spies = {
 		create: vi.fn(),
-		update: vi.fn(),
+		updateFirst: vi.fn(),
 		updateAll: vi.fn(),
 		updateAndCount: vi.fn(),
-		delete: vi.fn(),
+		deleteFirst: vi.fn(),
 		deleteAll: vi.fn(),
 		deleteAndCount: vi.fn(),
 		select: vi.fn(),
@@ -175,8 +175,8 @@ function makeCollection(
 			// by identity — so the fake mirrors that rather than fanning out,
 			// which is what lets these tests catch an adapter that reaches for
 			// the wrong terminal.
-			async update(data) {
-				spies.update(data);
+			async updateFirst(data) {
+				spies.updateFirst(data);
 				const [row] = matching();
 				if (!row) return null;
 				Object.assign(row, data);
@@ -197,8 +197,8 @@ function makeCollection(
 				for (const row of affected) Object.assign(row, data);
 				return affected.length;
 			},
-			async delete() {
-				spies.delete();
+			async deleteFirst() {
+				spies.deleteFirst();
 				const [row] = matching();
 				if (!row) return null;
 				const deleted = project(row);
@@ -327,6 +327,7 @@ function likeToRegExp(pattern: string, insensitive: boolean): RegExp {
 // invoked before `and` sees it). So the mock composes plain booleans, not
 // re-invokable predicate functions.
 vi.mock("@prisma/orm-postgres/orm-client", () => ({
+	all: () => true,
 	and: (...conditions: unknown[]) => conditions.every(Boolean),
 	or: (...conditions: unknown[]) => conditions.some(Boolean),
 	not: (condition: unknown) => !condition,
@@ -714,6 +715,36 @@ describe("prisma8-adapter", () => {
 			value: "otp",
 		});
 		expect(verification.rows).toHaveLength(0);
+	});
+
+	it("consumeOne returns null when a concurrent consumer deletes the row first", async () => {
+		const verification = makeCollection([{ id: "v1", identifier: "magic-link-token", value: "otp" }]);
+		const adapter = createTestAdapter({ Verification: verification });
+		const consume = () =>
+			adapter.consumeOne({
+				model: "verification",
+				where: [{ field: "identifier", value: "magic-link-token" }],
+			});
+
+		// Both read the row before either deletes it, as under READ COMMITTED.
+		const results = await Promise.all([consume(), consume()]);
+
+		expect(results.filter(Boolean)).toHaveLength(1);
+	});
+
+	it("incrementOne loses no increment to a concurrent one", async () => {
+		const verification = makeCollection([{ id: "v1", remaining: 0 }]);
+		const adapter = createCounterAdapter({ Verification: verification });
+		const increment = () =>
+			adapter.incrementOne({
+				model: "verification",
+				where: [{ field: "id", value: "v1" }],
+				increment: { remaining: 1 },
+			});
+
+		await Promise.all([increment(), increment(), increment()]);
+
+		expect(verification.rows[0]!["remaining"]).toBe(3);
 	});
 
 	it("consumeOne returns null and deletes nothing when there is no match", async () => {
@@ -1541,7 +1572,7 @@ describe("v0.1.0 regressions", () => {
 			update: { name: "new" },
 		});
 
-		expect(user.spies.update).toHaveBeenCalledWith(
+		expect(user.spies.updateFirst).toHaveBeenCalledWith(
 			expect.objectContaining({ name: "new" }),
 		);
 		expect(user.spies.updateAll).not.toHaveBeenCalled();
@@ -1565,7 +1596,7 @@ describe("v0.1.0 regressions", () => {
 		expect(user.spies.updateAndCount).toHaveBeenCalledWith(
 			expect.objectContaining({ name: "new" }),
 		);
-		expect(user.spies.update).not.toHaveBeenCalled();
+		expect(user.spies.updateFirst).not.toHaveBeenCalled();
 		expect(user.spies.updateAll).not.toHaveBeenCalled();
 	});
 
@@ -1578,7 +1609,7 @@ describe("v0.1.0 regressions", () => {
 
 		await adapter.delete({ model: "user", where: [{ field: "name", value: "dupe" }] });
 
-		expect(user.spies.delete).toHaveBeenCalled();
+		expect(user.spies.deleteFirst).toHaveBeenCalled();
 		expect(user.spies.deleteAndCount).not.toHaveBeenCalled();
 		// Exactly one row gone — `delete()` never fans out.
 		expect(await adapter.count({ model: "user" })).toBe(1);
@@ -1737,7 +1768,7 @@ describe("v0.1.0 regressions", () => {
 			const contract = {
 				domain: {
 					namespaces: {
-						__unbound__: {
+						unbound: {
 							models: {
 								User: {
 									fields: {
@@ -1764,6 +1795,37 @@ describe("v0.1.0 regressions", () => {
 			expect(sent.createdAt.epochMilliseconds).toBe(now.getTime());
 			expect(sent.updatedAt).toBeInstanceOf(Date);
 		});
+	});
+
+	it("converts numbers for a BigInt codec, both ways", async () => {
+		const verification = makeCollection([]);
+		const contract = {
+			domain: {
+				namespaces: {
+					unbound: { models: { Verification: { fields: { remaining: { type: { codecId: "sqlite/bigint@1" } } } } } },
+				},
+			},
+		};
+		const adapter = createFlatAdapter(
+			"sqlite",
+			{ Verification: verification },
+			{
+				verification: { additionalFields: { remaining: { type: "number", bigint: true } } },
+				advanced: { database: { validateSchema: false } },
+			} as BetterAuthOptions,
+			contract,
+		);
+
+		const created: any = await adapter.create({ model: "verification", data: { identifier: "a", remaining: 5 } as any });
+		expect(verification.spies.create.mock.calls[0]![0].remaining).toBe(5n);
+		expect(created.remaining).toBe(5);
+
+		const bumped: any = await adapter.incrementOne({
+			model: "verification",
+			where: [{ field: "identifier", value: "a" }],
+			increment: { remaining: 1 },
+		});
+		expect(bumped.remaining).toBe(6);
 	});
 
 	describe("native join pushdown (advanced.database.joins: true)", () => {
@@ -2075,7 +2137,7 @@ describe("v0.1.0 regressions", () => {
 
 		expect(affected).toBe(2);
 		expect(user.spies.deleteAndCount).toHaveBeenCalled();
-		expect(user.spies.delete).not.toHaveBeenCalled();
+		expect(user.spies.deleteFirst).not.toHaveBeenCalled();
 		// v0.1.0 read the ids back with `.select("id")` first; that round trip
 		// is gone.
 		expect(user.spies.select).not.toHaveBeenCalled();

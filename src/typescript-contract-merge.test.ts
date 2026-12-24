@@ -239,7 +239,7 @@ describe("mergeTypeScriptContract — independent of the installed TypeScript", 
 			"export const contract = defineContract({}, ({}: Helpers) => {\n  return { models: {} };\n});\n",
 		);
 		expect(result.unsupportedReason).toBeUndefined();
-		expect(result.code).toContain("({type}: Helpers) =>");
+		expect(result.code).toContain("({field, model, type}: Helpers) =>");
 	});
 });
 

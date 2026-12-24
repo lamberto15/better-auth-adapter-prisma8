@@ -21,7 +21,12 @@ contract-first version of Prisma).
 | --- | --- |
 | Node.js | 22 or later |
 | Better Auth | 1.7 or later |
-| Prisma 8 | 8.0.0-rc.25 or later (`@prisma/orm-*` packages and the `prisma` CLI) |
+| Prisma 8 | 8.0.1 or later (`@prisma/orm-*` packages and the `prisma` CLI) |
+| PostgreSQL | 15 or later |
+
+Prisma 8 itself is Generally Available on PostgreSQL. Its SQLite, MySQL,
+MariaDB and MongoDB packages are still Early Access (`8.0.1-ea.0`), so a later
+Prisma release may change them.
 
 You need a Prisma 8 project first: a `prisma.config.ts`, a contract file and a
 `db` client. If you don't have one yet, `npx prisma orm init` creates it.
@@ -68,7 +73,8 @@ npx auth generate
 This adds `User`, `Session`, `Account`, `Verification` and the models of any
 Better Auth plugins you enabled to the contract file named in
 `prisma.config.ts`. Your own models are left as they are. Run it again
-whenever you add a plugin.
+whenever you add a plugin: it adds the new models, and the new fields on
+models you already have.
 
 ### 4. Update your database
 
@@ -84,7 +90,9 @@ npx prisma migration plan --name add_auth
 npx prisma db migrate
 ```
 
-That's it. Better Auth now reads and writes through your Prisma 8 client.
+That's it. Better Auth now reads and writes through your Prisma 8 client. If
+the contract is ever missing something Better Auth needs, `npx auth check` and
+the first request tell you exactly what.
 
 ## Options
 
@@ -123,6 +131,7 @@ Better Auth's own id options also work: `advanced.database.generateId: "uuid"`
 | Joins (`advanced.database.joins: true`) | one query² | one query² | one query² | one extra query per model |
 | Numeric ids (`generateId: "serial"`) | ✅ | ✅ | ✅ | ❌ |
 | UUID ids (`generateId: "uuid"`) | made by Prisma (UUIDv7) | made by Better Auth | made by Better Auth | made by Better Auth |
+| Contract check (`npx auth check` and before the first request) | ✅ | ✅ | ✅ | ✅ |
 | Array fields (`string[]`, `number[]`) | native arrays | stored as JSON | stored as JSON | native arrays |
 | Enum fields | text enum with a check | `String` | `String` | `String` |
 

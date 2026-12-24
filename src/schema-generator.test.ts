@@ -80,6 +80,36 @@ describe("contract header", () => {
 	});
 });
 
+describe("capabilities block", () => {
+	it.each([
+		["postgresql", "postgres15", "postgresDriver"],
+		["sqlite", "sqlite3_38", "sqliteDriver"],
+		["mysql", "mysql8_4", "mysqlDriver"],
+		["mariadb", "mariadb10_11", "mariadbDriver"],
+	] as const)("states what a %s contract requires, before the models", (provider, version, driver) => {
+		const code = generate({ provider });
+		expect(code).toContain(`\n\ncapabilities {\n  +${version}\n  +${driver}\n}\n\nmodel User {`);
+	});
+
+	it("is left out on MongoDB, which has no capabilities", () => {
+		expect(generate({ provider: "mongodb" })).not.toContain("capabilities {");
+	});
+
+	it("is left out when the config states them, which Prisma refuses twice", () => {
+		expect(generate({ requiredCapabilitiesInConfig: true })).not.toContain("capabilities {");
+	});
+
+	it("is neither added to nor changed in an existing contract", async () => {
+		const existingSchema = "capabilities {\n  +postgres18\n  +postgresDriver\n}\n";
+		const options = { tables: coreTables, provider: "postgresql" } as const;
+		const listed = await createPrisma8Schema({ ...options, existingSchema });
+		expect(listed.code.startsWith(existingSchema)).toBe(true);
+		expect(listed.code.match(/^capabilities/gm)).toHaveLength(1);
+		const unlisted = await createPrisma8Schema({ ...options, existingSchema: "model Todo { id Int @id }\n" });
+		expect(unlisted.code).not.toContain("capabilities");
+	});
+});
+
 describe("model naming", () => {
 	it("PascalCases the table name and pins it with @@map", () => {
 		const code = generate();
@@ -963,7 +993,7 @@ describe("createPrisma8Schema", () => {
 		const result = await createPrisma8Schema({
 			tables: coreTables,
 			provider: "postgresql",
-			existingSchema: "model User {}\nmodel Session {}\n",
+			existingSchema: generate(),
 		});
 		expect(result.code).toBe("");
 		expect(result.overwrite).toBe(false);
@@ -971,6 +1001,15 @@ describe("createPrisma8Schema", () => {
 });
 
 describe("edge cases", () => {
+	it("writes a whole contract into a blank file", async () => {
+		const result = await createPrisma8Schema({
+			tables: coreTables,
+			provider: "postgresql",
+			existingSchema: "\n",
+		});
+		expect(result).toMatchObject({ code: generate(), overwrite: true });
+	});
+
 	it("emits only the header for an empty schema", () => {
 		const code = generateContractPrisma({ tables: {}, provider: "postgresql" });
 		expect(code.startsWith("// use prisma-8\n")).toBe(true);

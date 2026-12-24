@@ -2,6 +2,7 @@ import type { BetterAuthOptions } from "@better-auth/core";
 import { getCurrentAdapter, runWithTransaction } from "@better-auth/core/context";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@prisma/orm-postgres/orm-client", () => ({
+	all: () => true,
 	and: (...conditions: unknown[]) => conditions.every(Boolean),
 	or: (...conditions: unknown[]) => conditions.some(Boolean),
 	not: (condition: unknown) => !condition,
@@ -67,7 +68,7 @@ function makeSimpleCollection(rows: Record<string, unknown>[]): PrismaNextOrmCol
 				rows.push(row);
 				return { ...row };
 			},
-			update: async (data) => {
+			updateFirst: async (data) => {
 				const [row] = matching();
 				if (!row) return null;
 				Object.assign(row, data);
@@ -83,7 +84,7 @@ function makeSimpleCollection(rows: Record<string, unknown>[]): PrismaNextOrmCol
 				for (const row of affected) Object.assign(row, data);
 				return affected.length;
 			},
-			delete: async () => {
+			deleteFirst: async () => {
 				const [row] = matching();
 				if (!row) return null;
 				rows.splice(rows.indexOf(row), 1);

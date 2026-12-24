@@ -51,15 +51,26 @@ Re-running is safe. The Better Auth CLI always overwrites the whole file with
 what the adapter returns, so the adapter always returns a **complete** contract:
 
 - **No contract yet:** a complete file is written.
-- **PSL contract with missing models:** the missing models are added to your
-  existing contract and the full file is written. Nothing is lost.
-- **TypeScript contract with missing models:** the file is parsed (with a
+- **PSL contract with missing models or fields:** missing models are added at
+  the end, and missing fields (with their relations and indexes) go after the
+  last field of the model they belong to. Every line you wrote stays as it was.
+- **TypeScript contract with missing models or fields:** the file is parsed (with a
   bundled parser, so it works the same whatever TypeScript version you use)
-  and the new models are inserted. Your existing code, comments and
+  and the new code is inserted. Your existing code, comments and
   formatting are left untouched. On MongoDB, `generate` prints the code to
   paste in instead.
+- **An edit that isn't safe** (for example a model declared twice, or a
+  relation that already uses the name of a field Better Auth needs):
+  `generate` changes nothing and prints exactly what to add.
 - **Nothing missing:** the CLI prints *"Your schema is already up to date."*
   and changes nothing.
+
+A field counts as present under the same name or the same column, and is never
+rewritten. A new required field without a default gets a comment, because
+existing rows need a value for it.
+
+If your contract is split over several files, `generate` reads and writes only
+the one it was pointed at (`--output`).
 
 The TypeScript merge only runs when it recognizes the file's shape: a single
 `defineContract(scaffold, ({ field, model, type, gen, rel }) => { ... })` call with a
@@ -72,8 +83,18 @@ the generator itself emits.
 
 If the file has been restructured (destructuring, a spread into `models`,
 several `defineContract` calls, an implicit return), `generate` stops with an
-error that lists the missing models and the code to paste in by hand. It
+error that lists what is missing and the code to paste in by hand. It
 never guesses.
+
+## Capabilities
+
+Prisma 8 requires every SQL contract to state what it needs from the database.
+A new contract gets the lowest list Prisma supports: `+postgres15`,
+`+sqlite3_38`, `+mysql8_4` or `+mariadb10_11`, plus the driver's. Raise it if
+your own models need more. If `prisma.config.ts` already sets
+`requiredCapabilities`, `generate` leaves the block out of a PSL contract,
+because Prisma accepts it in one place only. It never adds or changes the
+capabilities of an existing contract.
 
 ## Ids
 

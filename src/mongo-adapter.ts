@@ -9,6 +9,7 @@ import type {
 import { createAdapterFactory } from "@better-auth/core/db/adapter";
 import { BetterAuthError } from "@better-auth/core/error";
 import type { MongoFilterExpr } from "@prisma/orm-mongo/query-ast/execution";
+import { registerContractCheck } from "./contract-check";
 import type { Prisma8AdapterConfig, PrismaNextDb } from "./prisma8-adapter";
 
 /**
@@ -36,11 +37,11 @@ interface MongoOrmCollection {
 	all(): PromiseLike<Record<string, unknown>[]>;
 	first(): Promise<Record<string, unknown> | null>;
 	create(data: Record<string, unknown>): Promise<Record<string, unknown>>;
-	update(
+	updateFirst(
 		data: Record<string, unknown> | ((fields: MongoFieldAccessor) => unknown[]),
 	): Promise<Record<string, unknown> | null>;
 	updateAndCount(data: Record<string, unknown>): Promise<number>;
-	delete(): Promise<Record<string, unknown> | null>;
+	deleteFirst(): Promise<Record<string, unknown> | null>;
 	deleteAndCount(): Promise<number>;
 }
 
@@ -304,7 +305,7 @@ export const prisma8MongoAdapter = (db: PrismaNextDb, config: Prisma8AdapterConf
 
 				async update<T>({ model, where, update }: { model: string; where: Where[]; update: T }) {
 					// `findOneAndUpdate`: one document, atomically, returned after the write.
-					return (await (await queryForWrite(model, where)).update(update as Record<string, unknown>)) as T | null;
+					return (await (await queryForWrite(model, where)).updateFirst(update as Record<string, unknown>)) as T | null;
 				},
 
 				async updateMany({ model, where, update }) {
@@ -312,7 +313,7 @@ export const prisma8MongoAdapter = (db: PrismaNextDb, config: Prisma8AdapterConf
 				},
 
 				async delete({ model, where }) {
-					await (await queryForWrite(model, where)).delete();
+					await (await queryForWrite(model, where)).deleteFirst();
 				},
 
 				async deleteMany({ model, where }) {
@@ -322,7 +323,7 @@ export const prisma8MongoAdapter = (db: PrismaNextDb, config: Prisma8AdapterConf
 				async consumeOne<T>({ model, where }: { model: string; where: Where[] }) {
 					// `findOneAndDelete`: exactly one matching document is removed and
 					// returned, atomically — two concurrent consumers cannot both win.
-					return (await (await queryForWrite(model, where)).delete()) as T | null;
+					return (await (await queryForWrite(model, where)).deleteFirst()) as T | null;
 				},
 
 				async incrementOne<T>({ model, where, increment, set }: {
@@ -334,7 +335,7 @@ export const prisma8MongoAdapter = (db: PrismaNextDb, config: Prisma8AdapterConf
 					// One `findOneAndUpdate` with `$inc` + `$set`: the read and the write
 					// are a single server-side operation, so no transaction is needed.
 					const q = await queryForWrite(model, where);
-					const row = await q.update((fields) => [
+					const row = await q.updateFirst((fields) => [
 						...Object.entries(increment).map(([field, delta]) => fields[field]!.inc(delta)),
 						...Object.entries(set ?? {})
 							.filter(([, value]) => value !== undefined)
@@ -386,5 +387,9 @@ export const prisma8MongoAdapter = (db: PrismaNextDb, config: Prisma8AdapterConf
 	};
 
 	const adapter = createAdapterFactory({ config: factoryConfig, adapter: createCustomAdapter() });
-	return (options: BetterAuthOptions): DBAdapter<BetterAuthOptions> => adapter(options);
+	return (options: BetterAuthOptions): DBAdapter<BetterAuthOptions> => {
+		const instance = adapter(options);
+		registerContractCheck(instance, { ...config, contract, options });
+		return instance;
+	};
 };

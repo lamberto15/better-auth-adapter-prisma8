@@ -8,12 +8,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 // app. None of these tests build a predicate, but importing the adapter pulls
 // the module in, so it has to resolve to something.
 vi.mock("@prisma/orm-postgres/orm-client", () => ({
+	all: () => true,
 	and: (...conditions: unknown[]) => conditions.every(Boolean),
 	or: (...conditions: unknown[]) => conditions.some(Boolean),
 	not: (condition: unknown) => !condition,
 }));
 
 import type { BetterAuthOptions } from "@better-auth/core";
+import { admin, twoFactor } from "better-auth/plugins";
 import { prisma8Adapter } from "./index";
 import type { Prisma8AdapterConfig, PrismaNextDb } from "./prisma8-adapter";
 
@@ -124,6 +126,21 @@ describe("createSchema (the CLI generate path)", () => {
 		expect(await readFile(path, "utf8")).toBe(first.code);
 	});
 
+	it("adds an enabled plugin's fields to a model the contract already has", async () => {
+		const path = join(dir, "plugin-fields.prisma");
+		const core = await buildAdapter().createSchema!({}, path);
+		await writeFile(path, core.code, "utf8");
+
+		const options = { plugins: [twoFactor(), admin()] };
+		const updated = await buildAdapter({}, options).createSchema!({}, path);
+		expect(updated.code).toMatch(/^model User \{[^}]*\btwoFactorEnabled +Boolean\?[^}]*\}/m);
+		expect(updated.code).toMatch(/^model User \{[^}]*\btwoFactors +TwoFactor\[\][^}]*\}/m);
+		expect(updated.code).toMatch(/^model Session \{[^}]*\bimpersonatedBy +String\?[^}]*\}/m);
+
+		await writeFile(path, updated.code, "utf8");
+		expect((await buildAdapter({}, options).createSchema!({}, path)).code).toBe("");
+	});
+
 	it("honours usePlural in both the model name and the table mapping", async () => {
 		const result = await buildAdapter({ usePlural: true }).createSchema!(
 			{},
@@ -229,22 +246,17 @@ describe("TypeScript-authored contracts (contract.ts)", () => {
 
 	it("refuses to merge into an existing .ts contract rather than risk clobbering it", async () => {
 		// `@better-auth/cli` always does one unconditional `fs.writeFile(path,
-		// code)` whenever `code` is non-empty — there is no append path. This
-		// generator has no TypeScript parser, so it cannot safely splice new
-		// declarations into an existing `defineContract(...)` factory the way
-		// it pastes additional PSL `model` blocks. Returning the missing-models
-		// fragment as `code` here would silently replace the user's real
-		// contract with just that fragment — which is exactly what v0.3.1 did.
+		// code)` whenever `code` is non-empty, so a fragment returned as `code`
+		// would replace the user's real contract — which is exactly what v0.3.1
+		// did. When the models are built somewhere this file does not show, there
+		// is no place to insert into, and the only safe answer is an error.
 		const existing = join(dir, "existing-contract.ts");
 		await writeFile(
 			existing,
 			[
 				'import { defineContract } from "@prisma/orm-postgres/contract-builder";',
-				"export const contract = defineContract({}, ({ field, model }) => {",
-				'  const UserFields = model("User", { fields: { id: field.column(type.String()).id() } });',
-				'  const User = UserFields.sql({ table: "user" });',
-				"  return { models: { User } };",
-				"});",
+				'import { buildModels } from "./models";',
+				"export const contract = defineContract({}, (helpers) => ({ models: buildModels(helpers) }));",
 			].join("\n"),
 			"utf8",
 		);
@@ -254,7 +266,7 @@ describe("TypeScript-authored contracts (contract.ts)", () => {
 		);
 
 		// And, critically, the user's file was never touched.
-		expect(await readFile(existing, "utf8")).toContain('model("User"');
+		expect(await readFile(existing, "utf8")).toContain("buildModels(helpers)");
 	});
 });
 

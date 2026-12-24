@@ -22,9 +22,9 @@ function recordingDb(result: Record<string, unknown> | null) {
 		offset: () => chain,
 		all: async () => ((log.terminal = "all"), result ? [result] : []),
 		first: async () => ((log.terminal = "first"), result),
-		delete: async () => ((log.terminal = "delete"), result),
-		update: async (arg: unknown) => {
-			log.terminal = "update";
+		deleteFirst: async () => ((log.terminal = "deleteFirst"), result),
+		updateFirst: async (arg: unknown) => {
+			log.terminal = "updateFirst";
 			const accessor = new Proxy({}, {
 				get: (_target, field) => ({
 					inc: (value: unknown) => ({ op: "$inc", field, value }),
@@ -94,11 +94,11 @@ describe("prisma8Adapter — MongoDB", () => {
 		expect(contains!.flags).toBe("");
 	});
 
-	it("consumeOne is a single atomic findOneAndDelete (`.delete()`), returning the row", async () => {
+	it("consumeOne is a single atomic findOneAndDelete (`.deleteFirst()`), returning the row", async () => {
 		const row = { id: "65a1b2c3d4e5f60718293a4b", identifier: "i", value: "v", expiresAt: new Date(), createdAt: new Date(), updatedAt: new Date() };
 		const { db, log } = recordingDb(row);
 		const consumed = await adapterFor(db).consumeOne({ model: "verification", where: [{ field: "identifier", value: "i" }] });
-		expect(log.terminal).toBe("delete");
+		expect(log.terminal).toBe("deleteFirst");
 		expect(consumed).toMatchObject({ identifier: "i" });
 	});
 
@@ -111,7 +111,7 @@ describe("prisma8Adapter — MongoDB", () => {
 			increment: { value: 1 } as never,
 			set: { identifier: "j" },
 		});
-		expect(log.terminal).toBe("update");
+		expect(log.terminal).toBe("updateFirst");
 		expect(log.updateOps).toEqual(
 			expect.arrayContaining([
 				{ op: "$inc", field: "value", value: 1 },

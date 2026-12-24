@@ -71,7 +71,15 @@ async function runLiveSuite(provider: Provider, url: string) {
 
 	const { Client } = await import("pg");
 	const facade = provider === "postgresql" ? "postgres" : provider;
-	const { defineContract } = await import(`@prisma/orm-${facade}/contract-builder`);
+	const builder = await import(`@prisma/orm-${facade}/contract-builder`);
+	const { defineContract, autoincrement } = builder;
+	// The lists the generators state for each target.
+	const requiredCapabilities = {
+		postgresql: () => [...builder.postgres15, ...builder.postgresDriver],
+		sqlite: () => [...builder.sqlite3_38, ...builder.sqliteDriver],
+		mysql: () => [...builder.mysql8_4, ...builder.mysqlDriver],
+		mariadb: () => [...builder.mariadb10_11, ...builder.mariadbDriver],
+	}[provider]();
 	const { default: createClient } = await import(`@prisma/orm-${facade}/runtime`);
 	const {
 		testAdapter,
@@ -316,12 +324,12 @@ async function runLiveSuite(provider: Provider, url: string) {
 
 	/** The matching Prisma Next contract for the same resolved schema. */
 	const buildContract = (tables: Record<string, any>, mode: IdMode) =>
-		defineContract({}, ({ field, model, type, gen, rel }: any) => {
+		defineContract({ requiredCapabilities }, ({ field, model, type, gen, rel }: any) => {
 			const idField = () => {
 				// The generators' spelling. MySQL has no `RETURNING`, so the ORM
 				// reads a created row back by its key — and needs to know the
 				// database mints it.
-				if (mode === "serial") return field.column(type.Int()).id().defaultSql("autoincrement()");
+				if (mode === "serial") return field.column(type.Int()).id().default(autoincrement());
 				if (mode === "uuid") return field.column(type.UuidString()).id().onCreate(gen.uuid(7));
 				return field.column(type.String()).id();
 			};
@@ -344,7 +352,7 @@ async function runLiveSuite(provider: Provider, url: string) {
 				}
 				switch (attribute.type) {
 					case "number":
-						return attribute.bigint ? field.column(type.BigInt()) : field.column(type.Int());
+						return attribute.bigint ? field.column(type.BigInt({ as: "number" })) : field.column(type.Int());
 					case "boolean":
 						return field.column(type.Boolean());
 					case "date":

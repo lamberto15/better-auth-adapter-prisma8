@@ -1,5 +1,71 @@
 # Upgrading
 
+## From 0.7 to 0.8
+
+0.8 supports the official Prisma 8 release (8.0.1) and no longer works with the
+release candidates. Your Better Auth configuration doesn't change. It also
+fixes a security bug, so upgrade even if everything works today: on SQL
+databases, a one-time token could be used more than once by requests sent at
+the same moment.
+
+### 1. Upgrade Prisma
+
+Follow Prisma's upgrade guides from your release candidate to 8.0, in
+`node_modules/@prisma/orm-postgres/skills/prisma-8/upgrading/app/upgrades/`.
+They cover the whole project, including steps to run on each existing database
+**before** you upgrade. PostgreSQL must be 15 or later.
+
+### 2. Update the adapter
+
+```bash
+npm install better-auth-adapter-prisma8@latest
+```
+
+### 3. State the capabilities in your contract
+
+`generate` doesn't touch this in an existing contract. In PSL, after the
+`// use prisma-8` line:
+
+```prisma
+capabilities {
+  +postgres15
+  +postgresDriver
+}
+```
+
+In TypeScript:
+
+```ts
+import { defineContract, postgres15, postgresDriver } from "@prisma/orm-postgres/contract-builder";
+
+defineContract({ requiredCapabilities: [...postgres15, ...postgresDriver] }, /* … */);
+```
+
+Use `sqlite3_38` and `sqliteDriver`, `mysql8_4` and `mysqlDriver`, or
+`mariadb10_11` and `mariadbDriver` on the other SQL databases. MongoDB needs
+none.
+
+### 4. Generate, emit and check
+
+```bash
+npx auth generate
+npx prisma contract emit
+npx auth check
+npx prisma migration plan --name adapter_0_8
+```
+
+`generate` now also adds plugin **fields** missing from models you already
+have, which 0.7 reported as "already up to date". Read the plan before you
+apply it.
+
+### What else changed
+
+- The contract is checked against your Better Auth configuration before the
+  first request. A contract that was missing something now fails with one clear
+  message. See [the contract check](internals.md#the-contract-check).
+- New contracts store large numbers as `BigInt(as: number)`. Existing `BigInt`
+  fields keep working.
+
 ## From 0.6 to 0.7
 
 0.7 adds support for Prisma 8.0.0-rc.25 and for SQLite, MySQL, MariaDB and

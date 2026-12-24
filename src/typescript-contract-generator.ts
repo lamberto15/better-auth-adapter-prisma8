@@ -6,6 +6,7 @@ import {
 	ID_GENERATOR_CALLS,
 	isUnboundedText,
 } from "./schema-generator";
+import { type FieldAdditions, planContractAdditions } from "./typescript-contract-merge";
 
 /**
  * Emits a Prisma 8 **TypeScript** data contract (`contract.ts`), the sibling
@@ -19,7 +20,7 @@ import {
  * generator makes — model names, column names, id shape, referential actions
  * — or the adapter's `db.orm.<Model>` lookups break at runtime.
  *
- * Everything below was written against the *installed* `8.0.0-rc.8` type
+ * Everything below was written against the *installed* `8.0.1` type
  * definitions (`@prisma/orm-family-sql/dist/contract-builder-*.d.mts` and the
  * family/target packs), not against documentation.
  */
@@ -39,6 +40,19 @@ export const DEFAULT_TS_CONTRACT_PATH = "prisma/contract.ts";
 export function builderModuleFor(provider: GenerateContractOptions["provider"]): string {
 	return `@prisma/orm-${provider === "postgresql" ? "postgres" : provider}/contract-builder`;
 }
+
+/**
+ * The capability lists a fresh contract requires; `defineContract` refuses a
+ * contract without one. The oldest supported version of each database, so the
+ * contract can be signed on every version Prisma supports; nothing this
+ * generator emits, and nothing the adapter runs, needs a newer one.
+ */
+const CAPABILITY_LISTS: Record<Exclude<GenerateContractOptions["provider"], "mongodb">, [string, string]> = {
+	postgresql: ["postgres15", "postgresDriver"],
+	sqlite: ["sqlite3_38", "sqliteDriver"],
+	mysql: ["mysql8_4", "mysqlDriver"],
+	mariadb: ["mariadb10_11", "mariadbDriver"],
+};
 
 /**
  * Better Auth spells referential actions as lowercase, space-separated
@@ -117,14 +131,22 @@ export interface EmittedField {
 	note?: string | undefined;
 }
 
+/**
+ * Kept as data, not text: the merge path has to know which column a relation
+ * hangs on, and that column's key may differ in the user's own model.
+ */
 export interface EmittedRelation {
 	name: string;
-	expression: string;
-	/** The other model's contract name, for the merge path's orphan check. */
+	kind: "belongsTo" | "hasOne" | "hasMany";
+	/** The other model's contract name, also its `const` identifier. */
 	target: string;
+	/** The foreign key column: on this model for `belongsTo`, else on `target`. */
+	column: string;
+	/** `belongsTo` only: the column on `target` it references. */
+	to?: string | undefined;
 }
 
-interface EmittedForeignKey {
+export interface EmittedForeignKey {
 	/** Source column on this model. */
 	column: string;
 	/** The target model's contract name — also its `const` identifier. */
@@ -134,7 +156,7 @@ interface EmittedForeignKey {
 	onDelete: string;
 }
 
-interface EmittedIndex {
+export interface EmittedIndex {
 	columns: string[];
 	unique: boolean;
 	name?: string | undefined;
@@ -201,7 +223,7 @@ function baseExpressionFor(
 			};
 		case "number":
 			return {
-				expression: field.bigint ? "field.column(type.BigInt())" : "field.column(type.Int())",
+				expression: field.bigint ? "field.column(type.BigInt({ as: \"number\" }))" : "field.column(type.Int())",
 				isList: false,
 			};
 		case "boolean":
@@ -278,8 +300,8 @@ function idExpressionFor(
 	// must not carry a generator.
 	//
 	// `useNumberId` is PSL's `Int @id @default(autoincrement())`, with
-	// `autoincrement` imported from the contract builder (`.defaultSql()` is
-	// deprecated and removed at 8.0.0); both lower to the same column default.
+	// `autoincrement` imported from the contract builder; both lower to the
+	// same column default.
 	if (useNumberId) return "field.column(type.Int()).id().default(autoincrement())";
 
 	// `useUUID` is the id counterpart for `advanced.database.generateId:
@@ -460,25 +482,19 @@ export function resolveModels(opts: GenerateContractOptions): ResolvedModel[] {
 
 				model.relations.push({
 					name: relationName,
+					kind: "belongsTo",
 					target: target.contractName,
-					// The *typed* overload, taking the target's model token rather
-					// than its name as a string. Prisma emits a
-					// PN_CONTRACT_TYPED_FALLBACK_AVAILABLE runtime warning for the
-					// string form, and the token form type-checks `from`/`to`
-					// against the target's real field names.
-					expression: `rel.belongsTo(${target.contractName}, { from: ${quote(
-						column,
-					)}, to: ${quote(targetColumn)} })`,
+					column,
+					to: targetColumn,
 				});
 
 				// A unique FK is a one-to-one, PSL's singular `Model?` back-reference.
 				const oneToOne = attribute.unique === true;
 				target.relations.push({
 					name: backRelationName(target, model.tableName, column, oneToOne),
+					kind: oneToOne ? "hasOne" : "hasMany",
 					target: model.contractName,
-					expression: `rel.${oneToOne ? "hasOne" : "hasMany"}(${model.contractName}, { by: ${quote(
-						column,
-					)} })`,
+					column,
 				});
 			}
 
@@ -540,6 +556,11 @@ function backRelationName(
 
 const INDENT = "  ";
 
+/** One `key: expression, // note` line of a model's `fields`. */
+export function renderField(field: EmittedField): string {
+	return `${objectKey(field.name)}: ${field.expression},${field.note ? ` // ${field.note}` : ""}`;
+}
+
 function indent(lines: string[], level: number): string[] {
 	return lines.map((line) =>
 		line.length === 0 ? line : INDENT.repeat(level) + line,
@@ -547,7 +568,7 @@ function indent(lines: string[], level: number): string[] {
 }
 
 /** Renders `constraints.index([...], { … })` / `constraints.unique(...)`. */
-function renderIndexCall(
+export function renderIndexCall(
 	index: EmittedIndex,
 	dsl: "index" | "unique",
 	refObject: string,
@@ -571,6 +592,22 @@ function renderIndexCall(
 	const optionsArgument =
 		options.length > 0 ? `, { ${options.join(", ")} }` : "";
 	return `constraints.${dsl}([${columns}]${optionsArgument})`;
+}
+
+/** Renders `constraints.foreignKey(…)`; `target` is the referenced field's ref. */
+export function renderForeignKeyCall(fk: EmittedForeignKey, target: string): string {
+	return [
+		`constraints.foreignKey(`,
+		`${INDENT}${memberAccess("cols", fk.column)},`,
+		`${INDENT}${target},`,
+		`${INDENT}{ onDelete: ${quote(fk.onDelete)} },`,
+		`)`,
+	].join("\n");
+}
+
+/** `User.refs.id`, the typed reference to a field of the model bound to `token`. */
+export function fieldRef(token: string, field: string): string {
+	return memberAccess(`${token}.refs`, field);
 }
 
 /**
@@ -626,12 +663,7 @@ export function renderModelDeclaration(model: ResolvedModel, base: number): stri
 	lines.push(`const ${baseName} = model(${quote(model.contractName)}, {`);
 	if (model.namespace) lines.push(`${INDENT}namespace: ${quote(model.namespace)},`);
 	lines.push(`${INDENT}fields: {`);
-	for (const field of model.fields) {
-		const note = field.note ? ` // ${field.note}` : "";
-		lines.push(
-			`${INDENT}${INDENT}${objectKey(field.name)}: ${field.expression},${note}`,
-		);
-	}
+	for (const field of model.fields) lines.push(`${INDENT}${INDENT}${renderField(field)}`);
 	lines.push(`${INDENT}},`);
 	lines.push(`})`);
 
@@ -679,18 +711,8 @@ export function renderModelDeclaration(model: ResolvedModel, base: number): stri
 	if (model.foreignKeys.length > 0) {
 		lines.push(`${INDENT}${INDENT}foreignKeys: [`);
 		for (const fk of model.foreignKeys) {
-			lines.push(
-				...indent(
-					[
-						`constraints.foreignKey(`,
-						`${INDENT}${memberAccess("cols", fk.column)},`,
-						`${INDENT}${memberAccess(`${refsFor(fk.targetName)}.refs`, fk.targetField)},`,
-						`${INDENT}{ onDelete: ${quote(fk.onDelete)} },`,
-						`),`,
-					],
-					3,
-				),
-			);
+			const call = renderForeignKeyCall(fk, fieldRef(refsFor(fk.targetName), fk.targetField));
+			lines.push(...indent(`${call},`.split("\n"), 3));
 		}
 		lines.push(`${INDENT}${INDENT}],`);
 	}
@@ -699,10 +721,24 @@ export function renderModelDeclaration(model: ResolvedModel, base: number): stri
 	return indent(lines, base).join("\n");
 }
 
+/**
+ * The *typed* overload, taking the target's model token rather than its name
+ * as a string. Prisma emits a PN_CONTRACT_TYPED_FALLBACK_AVAILABLE runtime
+ * warning for the string form, and the token form type-checks the fields
+ * against the target's real ones.
+ */
+function relationExpression(relation: EmittedRelation): string {
+	const options =
+		relation.kind === "belongsTo"
+			? `from: ${quote(relation.column)}, to: ${quote(relation.to ?? "id")}`
+			: `by: ${quote(relation.column)}`;
+	return `rel.${relation.kind}(${relation.target}, { ${options} })`;
+}
+
 /** One `key: expression,` line inside a `.relations({...})` call. */
 export function renderRelationProperty(relation: EmittedRelation, base: number): string {
 	return indent(
-		[`${objectKey(relation.name)}: ${relation.expression},`],
+		[`${objectKey(relation.name)}: ${relationExpression(relation)},`],
 		base,
 	).join("\n");
 }
@@ -739,42 +775,21 @@ const HEADER = [
 ].join("\n");
 
 /**
- * Model names already declared in an existing TypeScript contract.
- *
- * This is a deliberately shallow **textual scan** for `model("Name"` — not a
- * parse. A real TypeScript contract can name its models through variables,
- * template literals or helper functions, and re-implementing the compiler to
- * find them is far more machinery than a merge check justifies. The scan
- * tolerates any quote style and arbitrary whitespace around the paren; the
- * cost of a miss is a duplicate suggestion in the emitted snippet, never a
- * corrupted file, because merging never rewrites the user's source.
- */
-function existingModelNames(schema: string): Set<string> {
-	const names = new Set<string>();
-	const pattern = /\bmodel\s*\(\s*(["'`])([^"'`]+)\1/g;
-	let match = pattern.exec(schema);
-	while (match) {
-		names.add(match[2]!);
-		match = pattern.exec(schema);
-	}
-	return names;
-}
-
-/**
  * The import statement.
  *
- * `defineContract`, plus the module-level helpers the factory does not hand
- * over: `autoincrement` and `enumType`/`member`. The models are declared
+ * `defineContract`, plus what the factory does not hand over: the capability
+ * lists, `autoincrement` and `enumType`/`member`. The models are declared
  * inside the `defineContract(scaffold, factory)` factory, which hands them
  * `field`, `model`, `type`, `gen` and `rel` already composed with the target pack.
  */
 function renderImport(
-	provider: GenerateContractOptions["provider"],
+	provider: keyof typeof CAPABILITY_LISTS,
 	models: ResolvedModel[],
 ): string {
 	const names = ["defineContract"];
 	if (usesAutoincrement(models)) names.unshift("autoincrement");
 	if (models.some((m) => m.enums.length > 0)) names.push("enumType", "member");
+	names.push(...CAPABILITY_LISTS[provider]);
 	return `import { ${names.join(", ")} } from ${quote(builderModuleFor(provider))};`;
 }
 
@@ -783,12 +798,12 @@ export function usesAutoincrement(models: ResolvedModel[]): boolean {
 	return models.some((m) => m.fields.some((f) => f.expression.includes("autoincrement()")));
 }
 
-/** The factory's destructured helper list, narrowed to what the body uses. */
 /** True when any field of these models calls a `gen.*` generator. */
 export function usesGenerators(models: ResolvedModel[]): boolean {
 	return models.some((m) => m.fields.some((f) => f.expression.includes("gen.")));
 }
 
+/** The factory's destructured helper list, narrowed to what the body uses. */
 function renderHelpers(models: ResolvedModel[]): string {
 	const names = ["field", "model", "type"];
 	if (usesGenerators(models)) names.push("gen");
@@ -801,10 +816,11 @@ function renderHelpers(models: ResolvedModel[]): string {
  *
  * With no `existingSchema` this is a complete, self-contained `contract.ts`
  * (header + import + one `const` per model + `export const contract = …`).
- * With an `existingSchema` it renders *only* the models that file is
- * missing, as a paste-ready snippet — the user's own file is never
- * rewritten — and returns `""` when nothing is missing, matching
- * `generateContractPrisma`'s idempotency contract.
+ * With an `existingSchema` it renders *only* what that file is missing —
+ * whole models, and fields of the models it already declares — as a
+ * paste-ready snippet, and returns `""` when nothing is missing, matching
+ * `generateContractPrisma`'s idempotency contract. The snippet is what the
+ * user pastes when `mergeTypeScriptContract` declines the file.
  *
  * The export is a **named** `contract`, matching what `create-prisma`
  * scaffolds and what `@prisma/orm-family-sql`'s TypeScript-contract loader
@@ -823,12 +839,14 @@ export function generateContractTypeScript(
 	if (opts.existingSchema === undefined) {
 		const parts: string[] = [HEADER, ""];
 		parts.push(renderImport(opts.provider, models), "");
-		// The scaffold argument: every field on it (naming, namespaces,
-		// storageHash, entities…) is optional, and the two-argument overload is
-		// the only one that hands the factory the pack-composed helpers. A
-		// model's `namespace` must be one the scaffold declares.
+		// The scaffold argument. The two-argument overload is the only one that
+		// hands the factory the pack-composed helpers. A model's `namespace`
+		// must be one the scaffold declares.
 		const namespace = models[0]?.namespace;
-		const scaffold = namespace ? `{ namespaces: [${quote(namespace)}] }` : "{}";
+		const capabilities = CAPABILITY_LISTS[opts.provider].map((list) => `...${list}`).join(", ");
+		const scaffold = `{ requiredCapabilities: [${capabilities}]${
+			namespace ? `, namespaces: [${quote(namespace)}]` : ""
+		} }`;
 		parts.push(`export const contract = defineContract(${scaffold}, ${renderHelpers(models)} => {`);
 		for (const model of models) {
 			parts.push(renderModelDeclaration(model, 1), "");
@@ -852,65 +870,81 @@ export function generateContractTypeScript(
 		return `${parts.join("\n")}\n`;
 	}
 
-	const present = existingModelNames(opts.existingSchema);
-	const missing = models.filter((model) => !present.has(model.contractName));
-	if (missing.length === 0) return "";
+	const { missingModels, additions, problems } = planContractAdditions(opts.existingSchema, models);
+	if (missingModels.length === 0 && additions.length === 0) return "";
 
-	// Back-relations that belong on a model the user already declares cannot be
-	// appended into that existing `model(...)` call — under this shape the
-	// relation only ever lives on that model's entry in the `models` map — so
-	// they are called out instead of being silently dropped.
-	const orphanedRelations: string[] = [];
-	for (const model of models) {
-		if (!present.has(model.contractName)) continue;
-		for (const relation of model.relations) {
-			const referenced = missing.some((m) => m.contractName === relation.target);
-			if (!referenced) continue;
-			orphanedRelations.push(
-				`//   Add this to ${model.contractName}'s entry in the \`models\` map: ` +
-					`${model.contractName}: ${model.contractName}.relations({ ${relation.name}: ${relation.expression} }), ` +
-					`— or if it already has \`.relations(...)\`, add the \`${relation.name}\` property to it.`,
+	const preamble = ["// Added by better-auth-adapter-prisma8 via `npx auth generate`."];
+	if (missingModels.length > 0) {
+		preamble.push(
+			"//",
+			"// Paste these declarations inside the `defineContract(…, ({ field, model,",
+			"// type, gen, rel }) => { … })` factory of your existing contract, before the",
+			"// `return` statement, then add each new model to the `models` map it",
+			"// returns:",
+		);
+		for (const model of missingModels) preamble.push(...commented(renderMapEntry(model, 0)));
+		if (usesAutoincrement(missingModels)) {
+			preamble.push(
+				`//   and import \`autoincrement\` from ${quote(builderModuleFor(opts.provider))}.`,
 			);
 		}
 	}
+	for (const addition of additions) preamble.push(...renderFieldAdditions(addition));
 
-	const preamble = [
-		"// Added by better-auth-adapter-prisma8 via `npx auth generate`.",
-		"//",
-		"// Paste these declarations inside the `defineContract(…, ({ field, model,",
-		"// type, gen, rel }) => { … })` factory of your existing contract, before the",
-		"// `return` statement, then add each new model to the `models` map it",
-		"// returns:",
-	];
-	for (const model of missing) {
-		for (const line of renderMapEntry(model, 0).split("\n")) {
-			preamble.push(`//   ${line}`);
-		}
-	}
-	if (usesAutoincrement(missing)) {
-		preamble.push(
-			`//   and import \`autoincrement\` from ${quote(builderModuleFor(opts.provider))}.`,
-		);
-	}
-	preamble.push(
-		"//",
-		"// Your file is never rewritten automatically — a TypeScript contract is",
-		"// code, not a schema this generator can safely edit in place.",
+	const relations = additions.flatMap(({ contractName, relations }) =>
+		relations.map(
+			(relation) =>
+				`//   Add this to ${contractName}'s entry in the \`models\` map: ` +
+				`${contractName}: ${contractName}.relations({ ${renderRelationProperty(relation, 0).slice(0, -1)} }), ` +
+				`— or if it already has \`.relations(...)\`, add the \`${relation.name}\` property to it.`,
+		),
 	);
-	if (orphanedRelations.length > 0) {
+	if (relations.length > 0) {
 		preamble.push(
 			"//",
-			"// Add these back-relations by hand — they belong on models this file",
+			"// Add these relations by hand — they belong on models this file",
 			"// already declares:",
-			...orphanedRelations,
+			...relations,
+		);
+	}
+	if (problems.length > 0) {
+		preamble.push(
+			"//",
+			"// Some of this may already be there, in a form this generator cannot read:",
+			...problems.map((problem) => `//   ${problem}`),
 		);
 	}
 
-	const parts: string[] = [preamble.join("\n"), ""];
-	for (const model of missing) {
-		parts.push(renderModelDeclaration(model, 0), "");
-	}
-	// Trailing blank entry becomes the trailing newline via join + final "\n".
-	parts.pop();
-	return `${parts.join("\n")}\n`;
+	const parts = [preamble.join("\n")];
+	for (const model of missingModels) parts.push(renderModelDeclaration(model, 0));
+	return `${parts.join("\n\n")}\n`;
+}
+
+function commented(block: string): string[] {
+	return block.split("\n").map((line) => `//   ${line}`);
+}
+
+/** The paste-in instructions for one existing model's missing fields. */
+function renderFieldAdditions(addition: FieldAdditions): string[] {
+	const { contractName, fields, uniques, indexes, foreignKeys } = addition;
+	const lines: string[] = [];
+	const section = (where: string, items: string[]) => {
+		if (items.length === 0) return;
+		lines.push("//", `// Add to ${where}:`);
+		for (const item of items) lines.push(...commented(item));
+	};
+	section(`the \`fields\` of your existing \`${contractName}\` model`, fields.map(renderField));
+	section(
+		`\`${contractName}\`'s \`uniques\`, in \`.attributes(({ fields, constraints }) => ({ uniques: [ … ] }))\``,
+		uniques.map((unique) => `${renderIndexCall(unique, "unique", "fields")},`),
+	);
+	section(
+		`\`${contractName}\`'s \`indexes\`, in \`.sql(({ cols, constraints }) => ({ indexes: [ … ] }))\``,
+		indexes.map((index) => `${renderIndexCall(index, "index", "cols")},`),
+	);
+	section(
+		`\`${contractName}\`'s \`foreignKeys\`, in \`.sql(({ cols, constraints }) => ({ foreignKeys: [ … ] }))\``,
+		foreignKeys.map(({ fk, ref }) => `${renderForeignKeyCall(fk, ref)},`),
+	);
+	return lines;
 }
