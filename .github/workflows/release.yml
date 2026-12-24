@@ -31,7 +31,7 @@ jobs:
       # npm Trusted Publishing requires Node >=22.14.0; pinning to 24 (this
       # repo's active-LTS floor — see ci.yml) rather than "22" leaves no
       # doubt a resolved patch version clears that bar.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -77,7 +77,7 @@ jobs:
       # A fine-grained PAT (Contents + Pull requests: read/write) would give
       # that PR normal CI, but it expires and has to be renewed.
       - name: Create release PR or publish
-        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
         with:
           publish-script: pnpm run release
           github-token: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}

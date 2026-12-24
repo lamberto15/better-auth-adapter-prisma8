@@ -13,7 +13,8 @@ the same moment.
 Follow Prisma's upgrade guides from your release candidate to 8.0, in
 `node_modules/@prisma/orm-postgres/skills/prisma-8/upgrading/app/upgrades/`.
 They cover the whole project, including steps to run on each existing database
-**before** you upgrade. PostgreSQL must be 15 or later.
+**before** you upgrade. PostgreSQL must be 15 or later, and Node.js 22.18 or
+later (or 24.11 or later).
 
 ### 2. Update the adapter
 

@@ -19,7 +19,7 @@ contract-first version of Prisma).
 
 | | Version |
 | --- | --- |
-| Node.js | 22 or later |
+| Node.js | 22.18 or later, or 24.11 or later |
 | Better Auth | 1.7 or later |
 | Prisma 8 | 8.0.1 or later (`@prisma/orm-*` packages and the `prisma` CLI) |
 | PostgreSQL | 15 or later |

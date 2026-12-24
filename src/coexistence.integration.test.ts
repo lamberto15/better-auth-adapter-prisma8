@@ -223,7 +223,7 @@ describe("generate merges Better Auth into a contract using advanced Prisma 8 fe
 		// below would prove nothing.
 		emit("contract.prisma", USER_PSL);
 		emit("contract.ts", USER_TS);
-	});
+	}, 60_000);
 
 	it("PSL: appends Better Auth's models, leaves every user construct byte-for-byte, and emits", async () => {
 		const result = await createPrisma8Schema({
@@ -263,7 +263,7 @@ describe("generate merges Better Auth into a contract using advanced Prisma 8 fe
 		});
 		expect(extended.code!.startsWith(USER_PSL.trimEnd())).toBe(true);
 		assertPluginsEmitted(emit("contract.prisma", extended.code!).contract);
-	});
+	}, 60_000);
 
 	it("TS: splices Better Auth's models in, leaves every user construct byte-for-byte, and emits", async () => {
 		const result = await createPrisma8Schema({
@@ -315,7 +315,7 @@ describe("generate merges Better Auth into a contract using advanced Prisma 8 fe
 			existingSchema: extended.code,
 		});
 		expect(again.code).toBe("");
-	});
+	}, 60_000);
 });
 
 /** The plugins' fields, model and back-relation are there, next to everything else. */

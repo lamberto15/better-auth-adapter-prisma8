@@ -16,6 +16,10 @@ Support the official Prisma 8 release (8.0.1), fix a race in one-time tokens, an
 - `BigInt` fields accept and return numbers, and new contracts use `BigInt(as: number)`.
 - Prisma's SQLite, MySQL, MariaDB and MongoDB packages are still Early Access.
 
+**Requirements**
+
+- Node.js 22.18 or later, or 24.11 or later. Babel 8, which now parses TypeScript contracts, and the Prisma 8 CLI need it.
+
 **New**
 
 - `npx auth generate` adds the fields, relations and indexes a plugin needs to models already in your contract, in PSL and TypeScript. Before, it said "already up to date". When an edit isn't safe, it changes nothing and prints what to add.
