@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAuthTables } from "better-auth/db";
+import { admin, twoFactor } from "better-auth/plugins";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPrisma8Schema } from "./schema-generator";
 
@@ -20,10 +21,17 @@ import { createPrisma8Schema } from "./schema-generator";
  */
 
 const tables = getAuthTables({});
+/** Adds fields to `User` and `Session`, and a model with a relation to `User`. */
+const pluginTables = getAuthTables({ plugins: [twoFactor(), admin()] });
 const BETTER_AUTH_MODELS = ["User", "Session", "Account", "Verification"];
 
 const USER_PSL = `// use prisma-8
 // The user's own app models, written before Better Auth was added.
+
+capabilities {
+  +postgres18
+  +postgresDriver
+}
 
 extension citext {
 }
@@ -88,6 +96,8 @@ const USER_TS = `import {
 	nativeEnum,
 	pg,
 	policySelect,
+	postgres18,
+	postgresDriver,
 	rel,
 	rlsEnabled,
 	role,
@@ -135,6 +145,7 @@ const PostTag = model("PostTag", {
 
 export const contract = defineContract(
 	{
+		requiredCapabilities: [...postgres18, ...postgresDriver],
 		entities: [
 			extension("citext"),
 			appReader,
@@ -212,7 +223,7 @@ describe("generate merges Better Auth into a contract using advanced Prisma 8 fe
 		// below would prove nothing.
 		emit("contract.prisma", USER_PSL);
 		emit("contract.ts", USER_TS);
-	});
+	}, 60_000);
 
 	it("PSL: appends Better Auth's models, leaves every user construct byte-for-byte, and emits", async () => {
 		const result = await createPrisma8Schema({
@@ -241,7 +252,18 @@ describe("generate merges Better Auth into a contract using advanced Prisma 8 fe
 			existingSchema: result.code,
 		});
 		expect(again.code).toBe("");
-	});
+
+		// Enabling plugins later edits models in the middle of the file, still
+		// without touching anything the user wrote.
+		const extended = await createPrisma8Schema({
+			tables: pluginTables,
+			provider: "postgresql",
+			file: "contract.prisma",
+			existingSchema: result.code,
+		});
+		expect(extended.code!.startsWith(USER_PSL.trimEnd())).toBe(true);
+		assertPluginsEmitted(emit("contract.prisma", extended.code!).contract);
+	}, 60_000);
 
 	it("TS: splices Better Auth's models in, leaves every user construct byte-for-byte, and emits", async () => {
 		const result = await createPrisma8Schema({
@@ -268,10 +290,43 @@ describe("generate merges Better Auth into a contract using advanced Prisma 8 fe
 			expect(result.code).toMatch(new RegExp(`const ${name} = model\\("${name}"`));
 		}
 
+		// The capabilities are the user's decision, and stay as written.
+		expect(result.code).not.toContain("postgres15");
+
 		const { contract } = emit("contract.ts", result.code);
 		assertEmitted(contract);
-	});
+
+		// Enabling plugins later edits the generated models, still without
+		// touching anything the user wrote.
+		const extended = await createPrisma8Schema({
+			tables: pluginTables,
+			provider: "postgresql",
+			file: "contract.ts",
+			existingSchema: result.code,
+		});
+		expect(extended.code!.startsWith(USER_TS.slice(0, factoryStart))).toBe(true);
+		assertPluginsEmitted(emit("contract.ts", extended.code!).contract);
+
+		// Idempotent: a further generate finds nothing missing.
+		const again = await createPrisma8Schema({
+			tables: pluginTables,
+			provider: "postgresql",
+			file: "contract.ts",
+			existingSchema: extended.code,
+		});
+		expect(again.code).toBe("");
+	}, 60_000);
 });
+
+/** The plugins' fields, model and back-relation are there, next to everything else. */
+function assertPluginsEmitted(contract: Record<string, any>) {
+	assertEmitted(contract);
+	const { table } = contract["storage"].namespaces.public.entries;
+	expect(Object.keys(table.user.columns)).toEqual(expect.arrayContaining(["twoFactorEnabled", "role", "banned"]));
+	expect(Object.keys(table.session.columns)).toContain("impersonatedBy");
+	expect(table).toHaveProperty("twoFactor");
+	expect(contract["domain"].namespaces.public.models.User.relations).toHaveProperty("twoFactors");
+}
 
 /** The emitted contract holds both the user's constructs and Better Auth's tables. */
 function assertEmitted(contract: Record<string, any>) {

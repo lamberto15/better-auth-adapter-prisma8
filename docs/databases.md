@@ -6,11 +6,15 @@ differs on each one.
 
 | Database | `provider` | Prisma package | Versions |
 | --- | --- | --- | --- |
-| [PostgreSQL](#postgresql) | `"postgresql"` | `@prisma/orm-postgres` | any supported by Prisma 8 |
-| [SQLite](#sqlite) | `"sqlite"` | `@prisma/orm-sqlite` | any supported by Prisma 8 |
+| [PostgreSQL](#postgresql) | `"postgresql"` | `@prisma/orm-postgres` | 15 or later |
+| [SQLite](#sqlite) | `"sqlite"` | `@prisma/orm-sqlite` | 3.38 or later |
 | [MySQL](#mysql-and-mariadb) | `"mysql"` | `@prisma/orm-mysql` | 8.4 or later |
 | [MariaDB](#mysql-and-mariadb) | `"mariadb"` | `@prisma/orm-mariadb` | 10.11 or later |
 | [MongoDB](#mongodb) | `"mongodb"` | `@prisma/orm-mongo` | any supported by Prisma 8 |
+
+Prisma's PostgreSQL package is Generally Available. The other four are Early
+Access (`8.0.1-ea.0`): install the version npm offers and expect that a later
+Prisma release may change them.
 
 > **Not on PostgreSQL?** Also install `@prisma/orm-postgres`. The adapter
 > imports a few database-independent query helpers from it, so it's needed on

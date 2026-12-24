@@ -85,21 +85,34 @@ function mapEntry(source: string, name: string): string {
 }
 
 describe("file shape", () => {
-	it("imports only defineContract, from the Postgres builder", () => {
+	it("imports only defineContract and the capability lists, from the Postgres builder", () => {
 		// The scalar helpers (`field.text`, `field.json`, …) are pack-derived —
 		// the module-level `field` export carries only `column`/`generated`/
 		// `namedType` — so they can only come from the factory's helpers.
 		const code = generate();
 		expect(code).toContain(
-			'import { defineContract } from "@prisma/orm-postgres/contract-builder";',
+			'import { defineContract, postgres15, postgresDriver } from "@prisma/orm-postgres/contract-builder";',
 		);
 		expect(code).not.toMatch(/^import .*\bfield\b/m);
 	});
 
 	it("uses the scaffold + factory overload so pack helpers are in scope", () => {
 		expect(generate()).toContain(
-			"export const contract = defineContract({}, ({ field, model, type, gen, rel }) => {",
+			"export const contract = defineContract({ requiredCapabilities: [...postgres15, ...postgresDriver] }, ({ field, model, type, gen, rel }) => {",
 		);
+	});
+
+	it.each([
+		["postgresql", "postgres", "postgres15", "postgresDriver"],
+		["sqlite", "sqlite", "sqlite3_38", "sqliteDriver"],
+		["mysql", "mysql", "mysql8_4", "mysqlDriver"],
+		["mariadb", "mariadb", "mariadb10_11", "mariadbDriver"],
+	] as const)("requires the oldest supported %s's capabilities", (provider, pkg, version, driver) => {
+		const code = generate({ provider });
+		expect(code).toContain(
+			`import { defineContract, ${version}, ${driver} } from "@prisma/orm-${pkg}/contract-builder";`,
+		);
+		expect(code).toContain(`requiredCapabilities: [...${version}, ...${driver}]`);
 	});
 
 	it("exports a named `contract`, matching what create-prisma scaffolds", () => {
@@ -223,7 +236,7 @@ describe("field types", () => {
 		});
 		expect(code).toContain("s: field.column(type.String()),");
 		expect(code).toContain("n: field.column(type.Int()),");
-		expect(code).toContain("big: field.column(type.BigInt()),");
+		expect(code).toContain("big: field.column(type.BigInt({ as: \"number\" })),");
 		expect(code).toContain("b: field.column(type.Boolean()),");
 		expect(code).toContain("d: field.column(type.DateTime()),");
 		expect(code).toContain("j: field.column(type.Jsonb()),");
@@ -237,7 +250,7 @@ describe("field types", () => {
 			'const ThingLit = enumType("ThingLit", { codecId: "pg/text@1" }, member("active", "active"), member("revoked", "revoked"));',
 		);
 		expect(code).toContain("enums: { ThingLit },");
-		expect(code).toContain("import { defineContract, enumType, member } from");
+		expect(code).toContain("import { defineContract, enumType, member, postgres15, postgresDriver } from");
 	});
 
 	it("keeps a literal union a text column on the merge path, which cannot add `enums`", () => {
@@ -379,7 +392,7 @@ describe("ids", () => {
 	it("emits an integer identity id under useNumberId", () => {
 		const code = generate({ useNumberId: true });
 		expect(code).toContain("id: field.column(type.Int()).id().default(autoincrement()),");
-		expect(code).toContain("import { autoincrement, defineContract } from");
+		expect(code).toContain("import { autoincrement, defineContract, postgres15, postgresDriver } from");
 		expect(code).not.toContain("defaultSql");
 	});
 
@@ -393,7 +406,7 @@ describe("ids", () => {
 
 	it("puts every model in a non-public namespace the scaffold declares", () => {
 		const code = generate({ namespace: "auth" });
-		expect(code).toContain('defineContract({ namespaces: ["auth"] },');
+		expect(code).toContain('defineContract({ requiredCapabilities: [...postgres15, ...postgresDriver], namespaces: ["auth"] },');
 		expect(code).toContain('const User = model("User", {\n    namespace: "auth",\n');
 		expect(generate({ namespace: "public" })).toBe(generate());
 	});
@@ -656,7 +669,17 @@ describe("merging into an existing TypeScript contract", () => {
 	const existing = [
 		'import { defineContract } from "@prisma/orm-postgres/contract-builder";',
 		"export default defineContract({}, ({ field, model }) => {",
-		'  const UserFields = model("User", { fields: { id: field.column(type.String()).id() } });',
+		'  const UserFields = model("User", {',
+		"    fields: {",
+		"      id: field.column(type.String()).id(),",
+		"      name: field.column(type.String()),",
+		"      email: field.column(type.String()),",
+		"      emailVerified: field.column(type.Boolean()),",
+		"      image: field.column(type.String()),",
+		"      createdAt: field.column(type.DateTime()),",
+		"      updatedAt: field.column(type.DateTime()),",
+		"    },",
+		"  });",
 		'  const User = UserFields.sql({ table: "user" });',
 		"  return { models: { User } };",
 		"});",
@@ -670,10 +693,47 @@ describe("merging into an existing TypeScript contract", () => {
 
 	it("returns an empty string when nothing is missing", () => {
 		// This is how the Better Auth CLI is told "already up to date".
+		expect(generate({ existingSchema: generate() })).toBe("");
+		expect(generate({ existingSchema: existing, tables: { user: coreTables.user } })).toBe("");
+	});
+
+	it("does not take a commented-out model for a declared one", () => {
+		const code = generate({ existingSchema: `${existing}\n// model("Session", {})` });
+		expect(code).toContain('const Session = model("Session"');
+	});
+
+	it("reports the fields an existing model is missing, with where each part goes", () => {
 		const code = generate({
-			existingSchema: `${existing}\n// model("Session"`,
+			existingSchema: existing,
+			tables: {
+				user: {
+					...coreTables.user,
+					fields: {
+						...coreTables.user.fields,
+						role: { type: "string", required: false, index: true },
+						managerId: {
+							type: "string",
+							required: false,
+							references: { model: "user", field: "id", onDelete: "set null" },
+						},
+					},
+					indexes: [{ fields: ["role", "email"], unique: true }],
+				},
+			},
 		});
-		expect(code).toBe("");
+		expect(code).toContain(
+			[
+				"// Add to the `fields` of your existing `User` model:",
+				"//   role: field.column(type.String()).optional(),",
+				"//   managerId: field.column(type.String()).optional(),",
+			].join("\n"),
+		);
+		expect(code).toContain("//   constraints.unique([fields.role, fields.email]),");
+		expect(code).toContain("//   constraints.index([cols.role]),");
+		expect(code).toContain('//     constraints.ref("User", "id"),');
+		expect(code).toContain('manager: rel.belongsTo(User, { from: "managerId", to: "id" })');
+		expect(code).not.toContain("Paste these declarations");
+		expect(code).not.toContain("emailVerified");
 	});
 
 	it("never rewrites the user's file — it emits a paste-ready snippet", () => {
@@ -685,7 +745,7 @@ describe("merging into an existing TypeScript contract", () => {
 	it("calls out back-relations that belong on an existing model", () => {
 		const code = generate({ existingSchema: existing });
 		expect(code).toContain(
-			"// Add these back-relations by hand — they belong on models this file",
+			"// Add these relations by hand — they belong on models this file",
 		);
 		expect(code).toContain(
 			"Add this to User's entry in the `models` map: User: User.relations({ sessions: rel.hasMany(Session, { by: \"userId\" }) }),",
@@ -701,12 +761,17 @@ describe("merging into an existing TypeScript contract", () => {
 
 	it("detects model names under any quote style and loose whitespace", () => {
 		for (const declared of [
+			'model("Session", {})',
+			"model('Session', {})",
+			"model( `Session` , {})",
+			"model(\n  'Session', {})",
+			// A file that does not parse is still scanned for names.
 			'model("Session", {',
-			"model('Session', {",
-			"model( `Session` , {",
-			"model(\n  'Session',",
 		]) {
-			const code = generate({ existingSchema: `${existing}\n${declared}` });
+			// Prisma's documented inline shape, which is read but not merged into.
+			const inline = `export const contract = defineContract({}, ({ field, model }) => ({ models: { Session: ${declared} } }));`;
+			const code = generate({ existingSchema: inline });
+			expect(code, declared).toContain("existing `Session` model");
 			expect(code, declared).not.toContain('model("Session"');
 		}
 	});
@@ -816,7 +881,7 @@ describe("the generated contract compiles and builds against the real builder", 
 			const { contract } = (await import(/* @vite-ignore */ path)) as {
 				contract: { storage: { namespaces: Record<string, any> } };
 			};
-			const columns = contract.storage.namespaces.__unbound__.entries.table.session.columns;
+			const columns = contract.storage.namespaces.unbound.entries.table.session.columns;
 			// MySQL: an unindexed string is TEXT; a key or unique one stays varchar(191).
 			const isMysql = provider !== "sqlite";
 			expect(columns.ipAddress.codecId).toBe(isMysql ? "mysql/text@1" : "sqlite/text@1");

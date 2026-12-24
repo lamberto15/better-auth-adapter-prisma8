@@ -42,7 +42,7 @@ body:
     id: prisma-version
     attributes:
       label: "@prisma/orm-postgres version"
-      placeholder: "8.0.0-rc.8"
+      placeholder: "8.0.1"
     validations:
       required: true
 

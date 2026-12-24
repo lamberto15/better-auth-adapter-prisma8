@@ -11,13 +11,14 @@ import type {
 } from "@better-auth/core/db/adapter";
 import { createAdapterFactory } from "@better-auth/core/db/adapter";
 import { BetterAuthError } from "@better-auth/core/error";
+import { registerContractCheck } from "./contract-check";
 import { prisma8MongoAdapter } from "./mongo-adapter";
 import type { GenerateContractOptions } from "./schema-generator";
 // The standalone predicate combinators. Prisma's ORM client reference puts
 // these on `@prisma/orm-postgres/orm-client` (the field-level operators like
 // `u.email.eq(...)` come off the field accessor instead). v0.1.0 imported them
 // from `@internal/sql-orm-client`, which does not exist.
-import { and, or, not } from "@prisma/orm-postgres/orm-client";
+import { all, and, or, not } from "@prisma/orm-postgres/orm-client";
 // Prisma 8's Postgres Temporal timestamp codecs (`TimestamptzTemporal`, and
 // `DateTime` in contracts emitted before 8.0.0-rc.22) require a TC39
 // `Temporal.Instant` and *reject* a native `Date`. Better Auth, meanwhile,
@@ -144,7 +145,7 @@ export interface PrismaNextOrmCollection {
 	// means it rather than being emulated on top of one of the others.
 
 	/** Updates exactly one matching row — never fans out — and returns it. */
-	update(data: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+	updateFirst(data: Record<string, unknown>): Promise<Record<string, unknown> | null>;
 	/** Updates every matching row, returning the updated rows. */
 	updateAll(data: Record<string, unknown>): Promise<Record<string, unknown>[]>;
 	/**
@@ -158,7 +159,7 @@ export interface PrismaNextOrmCollection {
 	 */
 	updateAndCount(data: Record<string, unknown>): Promise<number>;
 	/** Deletes exactly one matching row and returns it. */
-	delete(): Promise<Record<string, unknown> | null>;
+	deleteFirst(): Promise<Record<string, unknown> | null>;
 	/** Deletes every matching row, returning the deleted rows. */
 	deleteAll(): Promise<Record<string, unknown>[]>;
 	/** Deletes every matching row, returning only the affected count — see `updateAndCount`'s note on the real vs. documented method name. */
@@ -348,25 +349,34 @@ function isTemporalInstant(value: unknown): value is { epochMilliseconds: number
 	);
 }
 
-/** `Date` → `Temporal.Instant` for a Temporal-codec column; anything else passes through untouched. */
-function toStorageValue(value: unknown, asInstant: boolean): unknown {
-	return asInstant && value instanceof Date
-		? Temporal.Instant.fromEpochMilliseconds(value.getTime())
-		: value;
+/** How a column's codec takes a value when that differs from what Better Auth passes. */
+type StorageKind = "instant" | "bigint" | undefined;
+
+/** `Date` → `Temporal.Instant` and `number` → `bigint` for the codecs that require them; anything else passes through untouched. */
+function toStorageValue(value: unknown, kind: StorageKind): unknown {
+	if (kind === "instant" && value instanceof Date) {
+		return Temporal.Instant.fromEpochMilliseconds(value.getTime());
+	}
+	if (kind === "bigint" && typeof value === "number" && Number.isSafeInteger(value)) return BigInt(value);
+	return value;
 }
 
-/** `Temporal.Instant` → `Date`; anything else passes through untouched. */
+/** The way back: Better Auth expects a `Date` and a `number`. A `bigint` a number cannot hold exactly stays one. */
 function fromStorageValue(value: unknown): unknown {
+	if (typeof value === "bigint") {
+		const number = Number(value);
+		return Number.isSafeInteger(number) ? number : value;
+	}
 	return isTemporalInstant(value) ? new Date(value.epochMilliseconds) : value;
 }
 
 /** Shallow-converts every own value of a create/update payload for storage. Better Auth's models are flat, so a shallow walk is sufficient. */
 function toStorageRow(
 	data: Record<string, unknown>,
-	isInstantField: (field: string) => boolean,
+	kindOf: (field: string) => StorageKind,
 ): Record<string, unknown> {
 	const out: Record<string, unknown> = {};
-	for (const [key, value] of Object.entries(data)) out[key] = toStorageValue(value, isInstantField(key));
+	for (const [key, value] of Object.entries(data)) out[key] = toStorageValue(value, kindOf(key));
 	return out;
 }
 
@@ -390,11 +400,11 @@ function fromStorageRow<T>(row: T): T {
  * other narrowing/read/write method is re-wrapped so the whole chain
  * (`.where(...).select(...).all()`, etc.) stays converted end to end.
  */
-function withDateConversion(
+function withValueConversion(
 	collection: PrismaNextOrmCollection,
-	isInstantField: (field: string) => boolean,
+	kindOf: (field: string) => StorageKind,
 ): PrismaNextOrmCollection {
-	const toStorage = (data: Record<string, unknown>) => toStorageRow(data, isInstantField);
+	const toStorage = (data: Record<string, unknown>) => toStorageRow(data, kindOf);
 	const wrap = (query: PrismaNextOrmCollection): PrismaNextOrmCollection => ({
 		where: (predicate) => wrap(query.where(predicate)),
 		select: (...fields) => wrap(query.select(...fields)),
@@ -413,19 +423,19 @@ function withDateConversion(
 			: {}),
 		all: async () => (await query.all()).map((row) => fromStorageRow(row)),
 		first: async (filter) => {
-			const row = await query.first(filter);
+			const row = await (filter === undefined ? query.first() : query.first(filter));
 			return row ? fromStorageRow(row) : null;
 		},
 		create: async (data) => fromStorageRow(await query.create(toStorage(data))),
-		update: async (data) => {
-			const row = await query.update(toStorage(data));
+		updateFirst: async (data) => {
+			const row = await query.updateFirst(toStorage(data));
 			return row ? fromStorageRow(row) : null;
 		},
 		updateAll: async (data) =>
 			(await query.updateAll(toStorage(data))).map((row) => fromStorageRow(row)),
 		updateAndCount: (data) => query.updateAndCount(toStorage(data)),
-		delete: async () => {
-			const row = await query.delete();
+		deleteFirst: async () => {
+			const row = await query.deleteFirst();
 			return row ? fromStorageRow(row) : null;
 		},
 		deleteAll: async () => (await query.deleteAll()).map((row) => fromStorageRow(row)),
@@ -512,6 +522,9 @@ async function withOperationContext<T>(
 	}
 }
 
+/** How often `incrementOne` retries after losing a race before giving up. */
+const MAX_INCREMENT_ATTEMPTS = 20;
+
 export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) => {
 	// `db.orm` / `db.transaction` are declared `unknown` so that a real
 	// generated client is assignable (see `PrismaNextDb`), so the narrowing to
@@ -524,13 +537,12 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 	const schemaNamespace =
 		config.provider === "postgresql" ? (config.schema ?? "public") : undefined;
 
-	// Each field's codec, from the contract the client was built with. On
-	// 8.0.0-rc.25 `DateTime` takes a JS `Date` on every SQL target; only a
-	// Temporal instant codec (`TimestamptzTemporal`, `DateTime(as: temporal)`,
-	// or a Postgres contract emitted by an older release) takes a
-	// `Temporal.Instant`. Flat façades keep their models under `__unbound__`.
-	// Flat targets (SQLite, MySQL, MariaDB) keep their models in the contract's unbound namespace.
-	const contractNamespace = schemaNamespace ?? "__unbound__";
+	// Each field's codec, from the contract the client was built with.
+	// `DateTime` takes a JS `Date`; only a Temporal instant codec
+	// (`TimestamptzTemporal`, `DateTime(as: temporal)`) takes a
+	// `Temporal.Instant`, and only a bare `BigInt` takes a `bigint`. Flat
+	// targets (SQLite, MySQL, MariaDB) keep their models in the unbound namespace.
+	const contractNamespace = schemaNamespace ?? "unbound";
 	const contractModels = (
 		db as {
 			contract?: {
@@ -551,14 +563,13 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 			};
 		}
 	).contract?.domain?.namespaces?.[contractNamespace]?.models;
-	const sendsAsInstant = (model: string, field: string): boolean => {
-		// A Postgres client without `db.contract` predates per-codec dates: every timestamp took an Instant.
-		if (!contractModels) return config.provider === "postgresql";
-		const codecId = contractModels[toContractModelName(model)]?.fields?.[field]?.type?.codecId;
-		return (
-			codecId !== undefined &&
-			/^(pg\/timestamp(tz)?|sqlite\/datetime|mysql\/(datetime|timestamp))-temporal@/.test(codecId)
-		);
+	const storageKindOf = (model: string, field: string): StorageKind => {
+		const codecId = contractModels?.[toContractModelName(model)]?.fields?.[field]?.type?.codecId;
+		if (codecId === undefined) return undefined;
+		if (/^(pg\/timestamp(tz)?|sqlite\/datetime|mysql\/(datetime|timestamp))-temporal@/.test(codecId)) {
+			return "instant";
+		}
+		return /^(pg\/int8|(sqlite|mysql)\/bigint)@/.test(codecId) ? "bigint" : undefined;
 	};
 
 	/**
@@ -598,7 +609,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 		model: string,
 	): PrismaNextOrmCollection => {
 		const collection = getOrmCollection(client, model, schemaNamespace);
-		return withDateConversion(collection, (field) => sendsAsInstant(model, field));
+		return withValueConversion(collection, (field) => storageKindOf(model, field));
 	};
 
 	if (config.transaction === true && !dbSupportsTransactions) {
@@ -705,15 +716,15 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 
 				// A `Date` value here (e.g. Better Auth comparing `expiresAt` for
 				// session-cleanup queries) needs the same storage-side conversion
-				// as create/update payloads — see `withDateConversion`'s doc.
+				// as create/update payloads — see `withValueConversion`'s doc.
 				// `where.value` is never touched by that wrapper, since it never
 				// passes through the collection's methods; array values (`in` /
 				// `not_in`) are mapped element-wise. Non-Date values, including
 				// every element of a non-Date array, pass through unchanged.
-				const asInstant = sendsAsInstant(model, fieldName);
+				const storageKind = storageKindOf(model, fieldName);
 				const value = Array.isArray(where.value)
-					? where.value.map((v) => toStorageValue(v, asInstant))
-					: toStorageValue(where.value, asInstant);
+					? where.value.map((v) => toStorageValue(v, storageKind))
+					: toStorageValue(where.value, storageKind);
 
 				const operator = where.operator ?? "eq";
 				const mode = where.mode ?? "sensitive";
@@ -942,6 +953,13 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 				return predicate ? collection.where(predicate) : collection;
 			};
 
+			/** For writes: Prisma refuses one without a filter, so changing every row has to be said with `all()`. */
+			const withFilter = (
+				collection: PrismaNextOrmCollection,
+				model: string,
+				where: Where[] | undefined,
+			): PrismaNextOrmCollection => collection.where(buildPredicate(model, where) ?? (() => all()));
+
 			const idEqPredicate = (id: unknown): PrismaNextPredicate => (fields) =>
 				requireField(fields, "id").eq(id);
 
@@ -1084,7 +1102,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 					for (const row of rows) {
 						const value = row[from];
 						if (value !== null && value !== undefined) {
-							distinctValues.set(joinKeyOf(value), toStorageValue(value, sendsAsInstant(joinKey, to)));
+							distinctValues.set(joinKeyOf(value), toStorageValue(value, storageKindOf(joinKey, to)));
 						}
 					}
 
@@ -1152,7 +1170,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 						for (const { joinKey, relation, oneToOne } of included) {
 							const value = row[relation];
 							delete row[relation];
-							// Nested rows skip `withDateConversion`'s shallow walk.
+							// Nested rows skip `withValueConversion`'s shallow walk.
 							row[joinKey] = oneToOne
 								? fromStorageRow(value ?? null)
 								: ((value ?? []) as Record<string, unknown>[]).map((r) => fromStorageRow(r));
@@ -1297,7 +1315,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 					// for the fan-out case.
 					return withOperationContext(model, "update", async () => {
 						const collection = resolveCollection(client, model);
-						const row = await withWhere(collection, model, where).update(
+						const row = await withFilter(collection, model, where).updateFirst(
 							update as Record<string, unknown>,
 						);
 						return (row ?? null) as T | null;
@@ -1310,7 +1328,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 					// changed row only to discard them.
 					return withOperationContext(model, "updateMany", async () => {
 						const collection = resolveCollection(client, model);
-						return withWhere(collection, model, where).updateAndCount(update);
+						return withFilter(collection, model, where).updateAndCount(update);
 					});
 				},
 
@@ -1320,7 +1338,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 					// returns `void`.
 					await withOperationContext(model, "delete", async () => {
 						const collection = resolveCollection(client, model);
-						return withWhere(collection, model, where).delete();
+						return withFilter(collection, model, where).deleteFirst();
 					});
 				},
 
@@ -1332,7 +1350,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 					// undocumented — it isn't, and the bulk forms exist.
 					return withOperationContext(model, "deleteMany", async () => {
 						const collection = resolveCollection(client, model);
-						return withWhere(collection, model, where).deleteAndCount();
+						return withFilter(collection, model, where).deleteAndCount();
 					});
 				},
 
@@ -1346,8 +1364,11 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 					return withOperationContext(model, "consumeOne", async () =>
 						readThenGuardedWrite<T>(model, where, async (tx, target, guardedPredicate) => {
 							const collection = resolveCollection(tx, model);
-							await collection.where(guardedPredicate).delete();
-							return target as T;
+							// Under READ COMMITTED a concurrent consumer can read the same
+							// row before either deletes it. Only the one whose delete
+							// removed the row may have it.
+							const deleted = await collection.where(guardedPredicate).deleteAndCount();
+							return deleted === 1 ? (target as T) : null;
 						}),
 					);
 				},
@@ -1363,27 +1384,51 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 					increment: Record<string, number>;
 					set?: Record<string, unknown> | undefined;
 				}) {
-					return withOperationContext(model, "incrementOne", async () =>
-						readThenGuardedWrite<T>(model, where, async (tx, target, guardedPredicate) => {
-							const collection = resolveCollection(tx, model);
-							const data: Record<string, unknown> = { ...(set ?? {}) };
-							for (const [field, delta] of Object.entries(increment)) {
-								const current = target[field];
-								if (typeof current !== "number") {
-									throw new BetterAuthError(
-										`Cannot increment non-numeric field ${field} on ${model}.`,
-									);
-								}
-								data[field] = current + delta;
-							}
-							// Single-row `update()`, gated by the id guard: a concurrent
-							// writer that already invalidated the predicate makes this
-							// match nothing and return null instead of clobbering a
-							// stale read.
-							const row = await collection.where(guardedPredicate).update(data);
-							return (row ?? null) as T | null;
-						}),
-					);
+					return withOperationContext(model, "incrementOne", async () => {
+						// Compare-and-swap: the write only applies while the counters
+						// still hold the values read, and a lost race is retried in a
+						// fresh transaction. Without the comparison, two concurrent
+						// calls both write the same total and one increment is lost.
+						for (let attempt = 0; attempt < MAX_INCREMENT_ATTEMPTS; attempt++) {
+							let raced = false;
+							const row = await readThenGuardedWrite<T>(
+								model,
+								where,
+								async (tx, target, guardedPredicate) => {
+									const collection = resolveCollection(tx, model);
+									const data: Record<string, unknown> = { ...(set ?? {}) };
+									for (const [field, delta] of Object.entries(increment)) {
+										const current = target[field];
+										if (typeof current !== "number") {
+											throw new BetterAuthError(
+												`Cannot increment non-numeric field ${field} on ${model}.`,
+											);
+										}
+										data[field] = current + delta;
+									}
+									const unchanged: PrismaNextPredicate = (fields, tools) =>
+										and(
+											guardedPredicate(fields, tools),
+											...Object.keys(increment).map((field) =>
+												requireField(fields, field).eq(
+													toStorageValue(target[field], storageKindOf(model, field)),
+												),
+											),
+										);
+									const updated = await collection.where(unchanged).updateAndCount(data);
+									if (updated !== 1) {
+										raced = true;
+										return null;
+									}
+									return (await collection.where(idEqPredicate(target["id"])).first()) as T | null;
+								},
+							);
+							if (!raced) return row;
+						}
+						throw new BetterAuthError(
+							`incrementOne on ${model} kept losing to concurrent writers. Retry the operation.`,
+						);
+					});
 				},
 
 				/**
@@ -1448,6 +1493,7 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 						// actually authors in. The config's contract extension is
 						// what selects it, for Prisma and for us.
 						mode: discovered.mode,
+						...(discovered.requiredCapabilitiesInConfig ? { requiredCapabilitiesInConfig: true } : {}),
 						...(discovered.existingSource !== undefined
 							? { existingSchema: discovered.existingSource }
 							: {}),
@@ -1533,7 +1579,13 @@ export const prisma8Adapter = (db: PrismaNextDb, config: Prisma8AdapterConfig) =
 	const adapter = createAdapterFactory(adapterOptions);
 	return (options: BetterAuthOptions): DBAdapter<BetterAuthOptions> => {
 		lazyOptions = options;
-		return adapter(options);
+		const instance = adapter(options);
+		registerContractCheck(instance, {
+			...config,
+			contract: (db as { contract?: unknown }).contract,
+			options,
+		});
+		return instance;
 	};
 };
 

@@ -20,21 +20,20 @@ was written from scratch:
 
   | Form | Affects | Returns |
   | --- | --- | --- |
-  | `create` / `update` / `delete` | one record | the record (`Row \| null` for update/delete) |
+  | `create` / `updateFirst` / `deleteFirst` | one record | the record (`Row \| null` for updateFirst/deleteFirst) |
   | `createAll` / `updateAll` / `deleteAll` | every match | the records (`AsyncIterableResult<Row>`) |
   | `createAndCount` / `updateAndCount` / `deleteAndCount` | every match | the number affected |
 
-  The installed package spells these `…AndCount`. Prisma's docs say
-  `updateCount` / `deleteCount`, which don't exist in this version.
-
-  `update()` and `delete()` change exactly one row even when the filter
+  `updateFirst()` and `deleteFirst()` change exactly one row even when the filter
   matches several, so `updateOne` / `deleteOne` map straight onto them.
 - **Reads return an `AsyncIterableResult`.** It can be awaited to an array or
   streamed with `for await`, but only once. Pagination is `take(n)` / `skip(n)`.
 - **Counting uses `aggregate`:** `aggregate((agg) => ({ total: agg.count() }))`.
 - **There's no `$transaction`**, only `db.transaction(...)` with a callback.
-- **There's no `{ increment: n }` shorthand**, so `incrementOne` and
-  `consumeOne` read, recompute and write inside a transaction.
+- **There's no `{ increment: n }` shorthand**, so `incrementOne` reads,
+  recomputes and writes inside a transaction. See [Transactions](#transactions).
+- **A write needs a filter.** Changing every row is spelled
+  `.where(() => all())`.
 
 Useful import paths from `@prisma/orm-postgres`:
 
@@ -57,7 +56,11 @@ Better Auth and plugins use for multi-step writes.
 
 Separately, `consumeOne` and `incrementOne`, which must read and write
 together, always open their own transaction when called on their own,
-whatever the setting. Inside an existing transaction they reuse it. `update`
+whatever the setting. Inside an existing transaction they reuse it. A
+transaction alone doesn't stop two callers from reading the same row, so the
+write decides who wins: `consumeOne` returns the row only to the caller whose
+delete removed it, and `incrementOne` writes only while the counter still
+holds the value it read, retrying otherwise. `update`
 and `delete` don't need one: each is a single statement that changes at most
 one row.
 
@@ -97,12 +100,30 @@ means for users.
 ## Dates and `Temporal`
 
 A `DateTime` column takes and returns a plain `Date`, which is what Better
-Auth uses. A Temporal timestamp column (`TimestamptzTemporal`, or a contract
-emitted before Prisma 8.0.0-rc.22) takes a `Temporal.Instant` and rejects a
+Auth uses. A Temporal timestamp column (`TimestamptzTemporal` or
+`DateTime(as: temporal)`) takes a `Temporal.Instant` and rejects a
 `Date`. The adapter reads each field's codec from `db.contract` and converts
 only those fields, using `@js-temporal/polyfill` (or `globalThis.Temporal` if
 your app already installed one), so neither Better Auth nor your code ever
 sees a `Temporal` value.
+
+A `BigInt` column that Prisma reads as a `bigint` is converted to and from a
+`number` the same way. Generated contracts use `BigInt(as: number)`, which
+needs no conversion.
+
+## The contract check
+
+Better Auth 1.7.3 and later let an adapter check its schema. This one compares
+`db.contract` with the models and fields your Better Auth configuration needs,
+and reports everything that can't work in one message: a missing model or
+field, an optional field your contract makes required, a required field Better
+Auth never writes, or a type that can't hold the value. It never reports a type
+it doesn't recognize.
+
+`npx auth check` (Better Auth 1.7.6 or later) prints the message, and so does
+the first request. Set `advanced.database.validateSchema: false` to skip the
+check on requests. It compares against the contract you last emitted, not
+against the database.
 
 ## UUID ids
 

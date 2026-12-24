@@ -12,7 +12,11 @@ import { admin, jwt, organization, twoFactor, username } from "better-auth/plugi
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Prisma8AdapterConfig, prisma8Adapter } from "./prisma8-adapter";
-import { type GenerateContractOptions, generateContractPrisma } from "./schema-generator";
+import {
+	createPrisma8Schema,
+	type GenerateContractOptions,
+	generateContractPrisma,
+} from "./schema-generator";
 import { generateContractTypeScript } from "./typescript-contract-generator";
 
 /**
@@ -74,7 +78,23 @@ const variants: Record<string, Variant> = {
 let dir: string;
 const contracts: Record<string, { psl: any; ts: any }> = {};
 
-async function emit(name: string, file: string, source: string): Promise<any> {
+const packages = {
+	postgresql: "postgres",
+	sqlite: "sqlite",
+	mysql: "mysql",
+	mariadb: "mariadb",
+	mongodb: "mongo",
+} as const;
+
+async function emit(
+	name: string,
+	file: string,
+	source: string,
+	provider: GenerateContractOptions["provider"] = "postgresql",
+	/** Lists the capabilities beside the path instead of in the contract. */
+	capabilitiesInConfig = false,
+): Promise<any> {
+	const lists = "[...config.postgres15, ...config.postgresDriver]";
 	const project = join(dir, name);
 	await mkdir(project);
 	await writeFile(join(project, file), source);
@@ -82,8 +102,9 @@ async function emit(name: string, file: string, source: string): Promise<any> {
 		join(project, "prisma.config.ts"),
 		[
 			'import { definePrismaConfig } from "prisma/config";',
-			'import { defineConfig as ormConfig } from "@prisma/orm-postgres/config";',
-			`export default definePrismaConfig({ orm: ormConfig({ contract: "./${file}" }) });`,
+			`import * as config from "@prisma/orm-${packages[provider]}/config";`,
+			`const contract = ${capabilitiesInConfig ? `{ path: "./${file}", requiredCapabilities: ${lists} }` : `"./${file}"`};`,
+			"export default definePrismaConfig({ orm: config.defineConfig({ contract }) });",
 			"",
 		].join("\n"),
 	);
@@ -107,7 +128,12 @@ beforeAll(async () => {
 	dir = await mkdtemp(join(tmpdir(), "prisma8-emit-"));
 	// The temp project resolves `prisma/config` and `@prisma/orm-postgres` from here.
 	await symlink(join(repo, "node_modules"), join(dir, "node_modules"), "dir");
-	await Promise.all(
+});
+
+/** Emits every variant once, for the suites that compare or run them. */
+let emitted: Promise<unknown> | undefined;
+const emitVariants = () => {
+	emitted ??= Promise.all(
 		Object.entries(variants).map(async ([name, variant]) => {
 			const options = { tables, provider: "postgresql" as const, ...variant };
 			const [psl, ts] = await Promise.all([
@@ -117,7 +143,8 @@ beforeAll(async () => {
 			contracts[name] = { psl, ts };
 		}),
 	);
-}, 120_000);
+	return emitted;
+};
 
 afterAll(async () => {
 	await rm(dir, { recursive: true, force: true });
@@ -127,6 +154,8 @@ const tablesOf = (contract: any, namespace = "public") =>
 	contract.storage.namespaces[namespace].entries.table;
 
 describe("prisma contract emit accepts both generators' output", () => {
+	beforeAll(emitVariants, 120_000);
+
 	it.each(Object.keys(variants))("%s: PSL and TypeScript emit the same storage", (name) => {
 		const { psl, ts } = contracts[name]!;
 		if (name === "useUUID") {
@@ -184,6 +213,134 @@ describe("prisma contract emit accepts both generators' output", () => {
 	});
 });
 
+// Every relation shape at once: two to one model, one to itself, one-to-one,
+// and an index over an old and a new column. `session` and `user` are existing
+// models here, so all of it lands in blocks the file already has.
+const relations = {
+	id: "relations",
+	schema: {
+		user: {
+			fields: {
+				invitedBy: {
+					type: "string",
+					required: false,
+					references: { model: "user", field: "id", onDelete: "set null" },
+				},
+				rank: { type: "number", required: true, index: true },
+			},
+		},
+		audit: {
+			fields: {
+				actorId: { type: "string", required: true, references: { model: "user", field: "id" } },
+				subjectId: { type: "string", required: true, references: { model: "user", field: "id" } },
+			},
+		},
+	},
+} satisfies BetterAuthPlugin;
+
+const plugins = [
+	organization({ teams: { enabled: true } }),
+	twoFactor(),
+	admin(),
+	username(),
+	jwt(),
+	fixture,
+	relations,
+];
+
+describe("prisma contract emit accepts the PSL of every provider", () => {
+	const providers = Object.keys(packages) as (keyof typeof packages)[];
+
+	it.each(providers)("%s: a new contract, and one merged from the core tables", async (provider) => {
+		const all = getAuthTables({ plugins });
+		const core = generateContractPrisma({ tables: getAuthTables({}), provider });
+		const merged = await createPrisma8Schema({ tables: all, provider, existingSchema: core });
+		const [fresh, updated] = await Promise.all([
+			emit(`${provider}-fresh`, "contract.prisma", generateContractPrisma({ tables: all, provider }), provider),
+			emit(`${provider}-merged`, "contract.prisma", merged.code, provider),
+		]);
+		// Field by field, a merged contract is the one a new project gets.
+		expect(updated.storage).toEqual(fresh.storage);
+		expect(updated.domain).toEqual(fresh.domain);
+		const again = await createPrisma8Schema({ tables: all, provider, existingSchema: merged.code });
+		expect(again.code).toBe("");
+	}, 120_000);
+
+	it("accepts a contract without the block when the config lists the capabilities", async () => {
+		const source = generateContractPrisma({
+			tables: getAuthTables({}),
+			provider: "postgresql",
+			requiredCapabilitiesInConfig: true,
+		});
+		expect(source).not.toContain("capabilities {");
+		const contract = await emit("in-config", "contract.prisma", source, "postgresql", true);
+		expect(contract.requiredCapabilities).toContain("conn.interactiveTransactions");
+	}, 60_000);
+
+	it("accepts insertions into a hand-written contract", async () => {
+		// CRLF, a namespace, one-line and tab-indented models, mixins, a renamed
+		// foreign-key column, a native id type, and braces in strings and comments.
+		const existing = [
+			"// use prisma-8",
+			"capabilities {",
+			"  +postgres17",
+			"  +postgresDriver",
+			"}",
+			"",
+			"model mixin Timestamps {",
+			"  createdAt DateTime @default(now())",
+			"  updatedAt DateTime @onCreate(now()) @onUpdate(now())",
+			"}",
+			"",
+			"enum ProfileStatus {",
+			'  @@type("pg/text@1")',
+			'  Waiting = "pending-approval"',
+			'  Active  = "active"',
+			"}",
+			"",
+			"model Todo { id Int @id }",
+			"",
+			"namespace auth {",
+			"\tmodel User {",
+			"\t\tid Uuid @id @onCreate(uuid(7)) // the { key",
+			'\t\tname String @default("}")',
+			"\t\temail String",
+			"\t\t\t@unique",
+			"\t\temailVerified Boolean /* } */",
+			"\t\t+Timestamps",
+			"\t\tsessions Session[]",
+			"",
+			"\t\t// Everything below belongs to the table.",
+			'\t\t@@map("user")',
+			"\t}",
+			"",
+			"\tmodel Session { id String @id token String @unique owner Uuid @map(\"userId\") user User @relation(fields: [owner], references: [id]) @@map(\"session\") }",
+			"}",
+			"",
+		].join("\r\n");
+		const options = {
+			tables: getAuthTables({ plugins }),
+			provider: "postgresql" as const,
+			namespace: "auth",
+		};
+		const { code } = await createPrisma8Schema({ ...options, existingSchema: existing });
+		const contract = await emit("hand-written", "contract.prisma", code);
+
+		const { user, session, account, profile } = tablesOf(contract, "auth");
+		expect(user.columns.twoFactorEnabled).toMatchObject({ nullable: true });
+		expect(session.columns.activeOrganizationId).toMatchObject({ nullable: true });
+		// Foreign keys take the type of the user's own id.
+		expect(account.columns.userId.codecId).toBe(user.columns.id.codecId);
+		expect(user.columns.invitedBy.codecId).toBe(user.columns.id.codecId);
+		expect(profile.columns.status.default).toMatchObject({ value: "pending-approval" });
+		const domain = contract.domain.namespaces.auth.models;
+		expect(Object.keys(domain.User.relations)).toEqual(
+			expect.arrayContaining(["sessions", "accounts", "members", "profile", "user", "users"]),
+		);
+		expect((await createPrisma8Schema({ ...options, existingSchema: code })).code).toBe("");
+	}, 60_000);
+});
+
 const LIVE_PG_URL = process.env["LIVE_PG_URL"];
 
 /**
@@ -192,6 +349,8 @@ const LIVE_PG_URL = process.env["LIVE_PG_URL"];
  * and Better Auth runs through the adapter on top.
  */
 describe.skipIf(!LIVE_PG_URL)("generated contracts against LIVE Postgres", () => {
+	beforeAll(emitVariants, 120_000);
+
 	async function liveAuth(project: string, config: Partial<Prisma8AdapterConfig>) {
 		const database = `gen_${project.replace(/-/g, "_")}`;
 		const client = new Client({ connectionString: LIVE_PG_URL });
@@ -210,7 +369,7 @@ describe.skipIf(!LIVE_PG_URL)("generated contracts against LIVE Postgres", () =>
 			emailAndPassword: { enabled: true },
 			plugins: [fixture],
 		});
-		return { auth, adapter: (await auth.$context).adapter, close: () => db.runtime().close() };
+		return { auth, adapter: (await auth.$context).adapter, close: () => db.close() };
 	}
 
 	it("ulid ids: the ORM mints them, and forced ids still fit", async () => {

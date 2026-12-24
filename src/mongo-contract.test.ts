@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BetterAuthDBSchema } from "@better-auth/core/db";
-import { createControlStack } from "@prisma/orm-mongo/components/control";
+import { createControlStack } from "@prisma/orm-framework/components/control";
 import { defineConfig } from "@prisma/orm-mongo/config";
 import { getAuthTables } from "better-auth/db";
 import { afterAll, describe, expect, it } from "vitest";
@@ -72,7 +72,7 @@ async function interpretPsl(code: string): Promise<any> {
 
 const codecsOf = (contract: any, model: string) =>
 	Object.fromEntries(
-		Object.entries<any>(contract.domain.namespaces.__unbound__.models[model].fields).map(([name, field]) => [
+		Object.entries<any>(contract.domain.namespaces.unbound.models[model].fields).map(([name, field]) => [
 			name,
 			`${field.type.codecId}${field.nullable ? "?" : ""}${field.many ? "[]" : ""}`,
 		]),
@@ -92,7 +92,7 @@ describe("generateContractPrisma — mongodb", () => {
 		const contract = await interpretPsl(code);
 		// The ORM root is the collection name, which the adapter reads as `db.orm.<model>`.
 		expect(Object.keys(contract.roots)).toEqual(["user", "session", "account", "verification", "thing"]);
-		expect(contract.domain.namespaces.__unbound__.models.User.storage.fields.id).toEqual({ field: "_id" });
+		expect(contract.domain.namespaces.unbound.models.User.storage.fields.id).toEqual({ field: "_id" });
 		expect(codecsOf(contract, "Thing")).toEqual({
 			id: "mongo/objectId@1",
 			tags: "mongo/string@1?[]",
@@ -158,7 +158,7 @@ describe("generateContractTypeScript — mongodb", () => {
 		for (const model of ["User", "Session", "Account", "Verification", "Thing"]) {
 			expect(codecsOf(contract, model)).toEqual(codecsOf(fromPsl, model));
 		}
-		const thingIndexes = contract.storage.namespaces.__unbound__.entries.collection.thing.indexes;
+		const thingIndexes = contract.storage.namespaces.unbound.entries.collection.thing.indexes;
 		expect(thingIndexes).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({ keys: [{ field: "handle", direction: 1 }], unique: true }),
